@@ -46,7 +46,29 @@ object NavWindow {
      * @param thickPx height (bottom) or width (side) of the bar
      * @param imePx space the bar keeps for the keyboard (taskbar_ime_size = 48dp in the stock launcher)
      */
-    fun provideInsets(lp: WindowManager.LayoutParams, side: Int, thickPx: Int, imePx: Int): Boolean = try {
+    fun provideInsets(lp: WindowManager.LayoutParams, side: Int, thickPx: Int, imePx: Int): Boolean =
+        if (android.os.Build.VERSION.SDK_INT < 33) provideInsets12(lp, side, thickPx, imePx) else provideInsets13(lp, side, thickPx, imePx)
+
+    /**
+     * Android 12 / 12L: what the stock 12L taskbar does (read from the ROM's own Launcher3QuickStep):
+     * providesInsetsTypes = {ITYPE_EXTRA_NAVIGATION_BAR 21, ITYPE_BOTTOM_TAPPABLE_ELEMENT 18, ITYPE_BOTTOM_GESTURES 8}
+     * (the size of each inset is the window's own height) and providedInternalImeInsets for the keyboard.
+     * Only the bottom bar is supported here; a side bar falls back to the plain overlay.
+     */
+    private fun provideInsets12(lp: WindowManager.LayoutParams, side: Int, thickPx: Int, imePx: Int): Boolean = try {
+        if (side != 0) false else {
+            val lpc = WindowManager.LayoutParams::class.java
+            lpc.getField("providesInsetsTypes").set(lp, intArrayOf(21, 18, 8))
+            try { lpc.getField("providedInternalImeInsets").set(lp, Insets.of(0, maxOf(0, thickPx - imePx), 0, 0)) }
+            catch (t: Throwable) { Log.w(TAG, "providedInternalImeInsets: $t") }
+            true
+        }
+    } catch (t: Throwable) {
+        Log.w(TAG, "providesInsetsTypes not available: $t")
+        false
+    }
+
+    private fun provideInsets13(lp: WindowManager.LayoutParams, side: Int, thickPx: Int, imePx: Int): Boolean = try {
         val size = when (side) { 1 -> Insets.of(thickPx, 0, 0, 0); 2 -> Insets.of(0, 0, thickPx, 0); else -> Insets.of(0, 0, 0, thickPx) }
         val ime = when (side) { 1 -> Insets.of(imePx, 0, 0, 0); 2 -> Insets.of(0, 0, imePx, 0); else -> Insets.of(0, 0, 0, imePx) }
         val pc = Class.forName("android.view.InsetsFrameProvider")
