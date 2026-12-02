@@ -63,7 +63,15 @@ class RecentsActivity : Activity() {
             } catch (_: Throwable) {}
         }
         fun hide() { current?.leave() }
-        fun toggle(c: Context) { if (current != null) hide() else show(c) }
+        fun isShown() = current != null
+
+        // ---- the system recents animation (RecentsAnim) moves the app's surface; this screen fades in with it
+        fun focusRect(): RectF? = current?.focusRectNow()
+        fun reveal(p: Float) { current?.revealNow(p) }
+        fun revealDone() { current?.revealEnd() }
+        fun freshPicture(taskId: Int, b: Bitmap) { current?.cards?.firstOrNull { it.task.id == taskId }?.setPicture(b) }
+        /** The Recents button / key: with the system animation (the app rises into its card) when available, the plain screen otherwise. */
+        fun toggle(c: Context) { if (current != null) hide() else if (!RecentsAnim.begin(c, true)) show(c) }
 
         // Alt+Tab quick switch (from SystemUI's Alt+Tab callbacks, main thread)
         private val pendingSteps = ArrayList<Int>()
@@ -81,10 +89,16 @@ class RecentsActivity : Activity() {
 
     private val main = Handler(Looper.getMainLooper())
     private lateinit var scroll: HScroll
+    private lateinit var rootV: FrameLayout
+    private var bgFill: android.graphics.drawable.ColorDrawable? = null
+    private var animMode = false          // opened by the system recents animation: it reveals this screen instead of enter()
+    private var laidOut = false
+    private var lastReveal = 0f
     private lateinit var grid: Grid
     private var vw = 0; private var vh = 0; private var reserveB = 0
     private var selCard: TaskCard? = null
     private lateinit var empty: TextView
+    private lateinit var emptyIcon: android.widget.ImageView
     private lateinit var memory: TextView
     private val cards = ArrayList<TaskCard>()
     private var clearAll: TextView? = null
@@ -98,7 +112,9 @@ class RecentsActivity : Activity() {
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
         current = this
+        animMode = RecentsAnim.active
         val root = FrameLayout(this)
+        rootV = root
         // Background: blurred wallpaper (tinted), or a solid Material You colour
         var blurred = false
         if (Build.VERSION.SDK_INT >= 31 && Prefs.bool(this, Prefs.K_REC_BLUR, false)) {
@@ -120,6 +136,9 @@ class RecentsActivity : Activity() {
             it.setTextColor(Colors.text(this)); it.textSize = 20f; it.gravity = Gravity.CENTER; it.visibility = View.GONE
         }
         root.addView(empty, FrameLayout.LayoutParams(-1, -1))
+        // the three panels sit just above the text, which stays in the middle of the screen
+        emptyIcon = android.widget.ImageView(this).also { it.visibility = View.GONE; it.translationY = -dp(62).toFloat() }
+        root.addView(emptyIcon, FrameLayout.LayoutParams(dp(86), dp(75), Gravity.CENTER))
         memory = TextView(this).also {
             it.setTextColor(Colors.text(this)); it.textSize = 14f; it.gravity = Gravity.CENTER; it.visibility = View.GONE
             it.text = memoryText()
@@ -133,7 +152,33 @@ class RecentsActivity : Activity() {
         }
         root.addView(splitHint, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL).also { it.topMargin = dp(12) })
         setContentView(root)
+        paintSystemBars(blurred)
+        if (animMode) revealNow(0f)
         tasks = Recents.load(this)
+    }
+
+    /**
+     * The status bar and the bottom bar (taskbar / gesture handle) areas are part of this window, but the window is translucent
+     * and only [root] was painted, so the wallpaper showed through behind the bars. Paint the whole window in the same colour and
+     * give the bar icons the matching light / dark look.
+     */
+    private fun paintSystemBars(blurred: Boolean) {
+        val surface = Colors.surfaceSolid(this)
+        val fill = if (blurred) (surface and 0x00FFFFFF) or 0x73000000 else surface
+        try { bgFill = android.graphics.drawable.ColorDrawable(fill); window.setBackgroundDrawable(bgFill) } catch (_: Throwable) {}
+        val r = (surface shr 16) and 0xFF; val g = (surface shr 8) and 0xFF; val b = surface and 0xFF
+        val light = (r * 299 + g * 587 + b * 114) / 1000 > 150
+        try {
+            if (Build.VERSION.SDK_INT >= 30) {
+                val m = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+                window.insetsController?.setSystemBarsAppearance(if (light) m else 0, m)
+            } else {
+                var f = window.decorView.systemUiVisibility
+                f = if (light) f or View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR else f and View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR.inv()
+                if (Build.VERSION.SDK_INT >= 26) f = if (light) f or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR else f and View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR.inv()
+                window.decorView.systemUiVisibility = f
+            }
+        } catch (_: Throwable) {}
     }
 
     /** "3.45 GB used of 6 GB" */
@@ -144,6 +189,35 @@ class RecentsActivity : Activity() {
         val total = Math.round(mi.totalMem / gb).coerceAtLeast(1)   // the system reports a little less than the installed memory
         String.format(java.util.Locale.US, "%.2f GB used of %d GB", (mi.totalMem - mi.availMem) / gb, total)
     } catch (_: Throwable) { "" }
+
+    /** Where the app's picture has to land: the picture area of the first card, in screen pixels (a middle rectangle when there are no cards). */
+    private fun focusRectNow(): RectF? {
+        if (!built || !laidOut) return null
+        val loc = IntArray(2); grid.getLocationOnScreen(loc)
+        val c = cards.firstOrNull()
+        if (c != null) return RectF(loc[0] + c.left.toFloat(), loc[1] + c.top.toFloat() + c.headerH, loc[0] + c.left.toFloat() + c.cw, loc[1] + c.top.toFloat() + c.headerH + c.ch)
+        val dm = resources.displayMetrics
+        val w = dm.widthPixels * 0.6f; val h = dm.heightPixels * 0.6f
+        return RectF((dm.widthPixels - w) / 2, (dm.heightPixels - h) / 2, (dm.widthPixels + w) / 2, (dm.heightPixels + h) / 2)
+    }
+
+    /** [p] 0..1: how far the app has gone up/into its card. The screen's colour and the other cards fade in with it; the first card's picture is the app itself. */
+    private fun revealNow(p: Float) {
+        lastReveal = p
+        val a = p.coerceIn(0f, 1f)
+        bgFill?.alpha = (a * 255).toInt()
+        rootV.background?.alpha = (a * 255).toInt()
+        scroll.alpha = a; empty.alpha = a; emptyIcon.alpha = a; memory.alpha = a
+        cards.firstOrNull()?.thumbVisible(false)
+    }
+
+    private fun revealEnd() {
+        animMode = false
+        bgFill?.alpha = 255; rootV.background?.alpha = 255
+        scroll.alpha = 1f; empty.alpha = 1f; emptyIcon.alpha = 1f; memory.alpha = 1f
+        cards.firstOrNull()?.thumbVisible(true)
+        if (!laidOut) laidOut = true
+    }
 
     private fun rtl() = resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL
 
@@ -157,9 +231,17 @@ class RecentsActivity : Activity() {
         if (built) return
         built = true
         if (tasks.isEmpty()) {
-            empty.text = UiText.text(this, "No recent items") + "\n\n" + Recents.diag
+            // like the stock Launcher3: three panels and "No recent items" under them, nothing else (the diagnosis only on a long press)
+            val ink = Colors.text(this)
+            empty.text = UiText.text(this, "No recent items")
+            empty.textSize = 16f
+            empty.setTextColor(ink)
+            emptyIcon.setImageDrawable(EmptyRecentsIcon(dp(86), dp(75), (ink and 0x00FFFFFF) or 0x59000000, dp(3).toFloat()))
+            emptyIcon.visibility = View.VISIBLE
+            empty.setOnClickListener { leave() }
+            empty.setOnLongClickListener { empty.text = UiText.text(this, "No recent items") + "\n\n" + Recents.diag; true }
             pendingSteps.clear(); commitWanted = false
-            empty.visibility = View.VISIBLE; return
+            empty.visibility = View.VISIBLE; laidOut = true; if (animMode) revealNow(lastReveal); return
         }
         val showMem = Prefs.bool(this, Prefs.K_REC_MEM, false)
         if (showMem) memory.visibility = View.VISIBLE
@@ -185,7 +267,7 @@ class RecentsActivity : Activity() {
         val steps = ArrayList(pendingSteps); pendingSteps.clear()
         if (steps.isNotEmpty()) { selIdx = 0; for (d in steps) quickMove(d) }
         if (commitWanted) { commitWanted = false; main.post { quickOpen() } }
-        grid.afterLayout = { grid.post { scroll.scrollTo(if (rtl()) (grid.width - vw).coerceAtLeast(0) else 0, 0); enter() } }
+        grid.afterLayout = { grid.post { scroll.scrollTo(if (rtl()) (grid.width - vw).coerceAtLeast(0) else 0, 0); laidOut = true; if (animMode) revealNow(lastReveal) else enter() } }
     }
 
     /**
@@ -278,6 +360,10 @@ class RecentsActivity : Activity() {
                 it.setOnClickListener { menu?.dismiss(); run() }
             }, LinearLayout.LayoutParams(-2, -2))
         }
+        box.addView(TextView(this).also {
+            it.text = t.label; it.setTextColor(Colors.text(this)); it.textSize = 15f; it.typeface = android.graphics.Typeface.DEFAULT_BOLD
+            it.setPadding(dp(20), dp(10), dp(28), dp(10)); it.maxWidth = dp(260); it.maxLines = 1; it.ellipsize = android.text.TextUtils.TruncateAt.END
+        }, LinearLayout.LayoutParams(-2, -2))
         item(UiText.text(this, "App info")) { appInfo(t) }
         item(UiText.text(this, "Close")) { cards.firstOrNull { it.task === t }?.let { dismiss(it) } }
         if (com.android.desktoplauncher.SysUi.splitAvailable && cards.size > 1) item(UiText.text(this, "Split screen")) {
@@ -545,7 +631,8 @@ private class TaskCard(c: Context, val task: RTask, var cw: Int, var ch: Int, va
             it.setOnLongClickListener { onMenu(it); true }
             it.setSecondaryClick { _, _ -> onMenu(it) }
         }
-        val icon = ImageView(c).also { it.setImageBitmap(iconBitmap(c, task.icon, c.dp(48))); it.scaleType = ImageView.ScaleType.FIT_CENTER }
+        // the icon opens the menu (name, App info ...) like the stock overview; the rest of the pill opens the app
+        val icon = ImageView(c).also { it.setImageBitmap(iconBitmap(c, task.icon, c.dp(48))); it.scaleType = ImageView.ScaleType.FIT_CENTER; it.setOnClickListener { _ -> onMenu(it) } }
         pill.addView(icon, LayoutParams(c.dp(32), c.dp(32)))
         title.also {
             it.text = task.label; it.setTextColor(Colors.text(c)); it.textSize = 14f
@@ -580,6 +667,8 @@ private class TaskCard(c: Context, val task: RTask, var cw: Int, var ch: Int, va
         requestLayout()
     }
     fun setSelected2(on: Boolean) = thumb.setSel(on)
+    fun setPicture(b: Bitmap) = thumb.setPic(b)
+    fun thumbVisible(v: Boolean) { thumb.alpha = if (v) 1f else 0f }
 
     override fun onInterceptTouchEvent(ev: MotionEvent): Boolean = false
 
@@ -631,10 +720,12 @@ private class Thumb(c: Context, val task: RTask) : View(c) {
         clipToOutline = true
         Thread {
             val b = Recents.snapshot(task.id)
-            if (b != null) post { bmp = b; invalidate() }
+            if (b != null) post { if (!fresh) { bmp = b; invalidate() } }
         }.start()
     }
 
+    private var fresh = false
+    fun setPic(b: Bitmap) { fresh = true; bmp = b; invalidate() }
     fun setHover(on: Boolean) { if (hover != on) { hover = on; invalidate() } }
     fun setSel(on: Boolean) { if (sel != on) { sel = on; invalidate() } }
 
@@ -656,4 +747,30 @@ private class Thumb(c: Context, val task: RTask) : View(c) {
             cv.drawRoundRect(RectF(w / 2, w / 2, width - w / 2, height - w / 2), radius - w / 2, radius - w / 2, stroke)
         }
     }
+}
+
+
+/** The stock "no recent items" picture: a tall panel in the middle and a lower one on each side, drawn as outlines. */
+private class EmptyRecentsIcon(private val w: Int, private val h: Int, color: Int, private val stroke: Float) : android.graphics.drawable.Drawable() {
+    private val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        style = android.graphics.Paint.Style.STROKE; this.color = color; strokeWidth = stroke
+    }
+    override fun getIntrinsicWidth() = w
+    override fun getIntrinsicHeight() = h
+    override fun draw(c: android.graphics.Canvas) {
+        val r = bounds
+        val half = stroke / 2f
+        val cw = r.width() * 0.44f            // middle panel
+        val sw = r.width() * 0.2f             // side panels
+        val cx = r.exactCenterX()
+        val sideH = r.height() * 0.84f
+        val cy = r.exactCenterY()
+        val rad = stroke * 1.6f
+        c.drawRoundRect(cx - cw / 2 + half, r.top + half, cx + cw / 2 - half, r.bottom - half, rad, rad, paint)
+        c.drawRoundRect(r.left + half, cy - sideH / 2, r.left + sw - half, cy + sideH / 2, rad, rad, paint)
+        c.drawRoundRect(r.right - sw + half, cy - sideH / 2, r.right - half, cy + sideH / 2, rad, rad, paint)
+    }
+    override fun setAlpha(a: Int) { paint.alpha = a }
+    override fun setColorFilter(f: android.graphics.ColorFilter?) { paint.colorFilter = f }
+    @Suppress("OVERRIDE_DEPRECATION") override fun getOpacity() = android.graphics.PixelFormat.TRANSLUCENT
 }
