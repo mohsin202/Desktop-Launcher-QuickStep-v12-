@@ -484,6 +484,19 @@ object Launch {
         line("Brightness sampling", TaskbarCore.instance?.sampleInfo() ?: "taskbar not running")
         line("Taskbar window", TaskbarCore.instance?.let { if (it.navMode) "navigation bar (space reserved)" else "overlay (fallback)" } ?: "not running")
         line("SystemUI connected (Quickstep)", SysUi.connected)
+        // why (not) connected: which package the ROM wants, whether SystemUI can find our service there, whether it bound us
+        val romRec = try {
+            val r = android.content.res.Resources.getSystem()
+            val id = r.getIdentifier("config_recentsComponentName", "string", "android")
+            if (id == 0) "not found" else r.getString(id)
+        } catch (t: Throwable) { t.toString() }
+        line("ROM recents component (config_recentsComponentName)", romRec)
+        line("This app's package", c.packageName)
+        val romPkg = romRec.substringBefore('/')
+        line("SystemUI can find our service in that package", try {
+            c.packageManager.resolveService(Intent("android.intent.action.QUICKSTEP_SERVICE").setPackage(romPkg), 1048576)?.let { it.serviceInfo.packageName + "/" + it.serviceInfo.name } ?: "NO (wrong package, or not a system app)"
+        } catch (t: Throwable) { t.toString() })
+        line("Quickstep service started / bound by SystemUI", "started=" + TouchInteractionService.created + ", binds=" + TouchInteractionService.binds + ", calls received (numbers)=" + SysUi.codesSeen)
         line("System all-apps action (Windows key)", TouchInteractionService.allAppsStatus)
         line("Root shell", RootSh.available())
         line("Setting: open apps in freeform", Prefs.bool(c, Prefs.K_FREEFORM, false))

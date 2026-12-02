@@ -46,6 +46,14 @@ object SysUi {
     @Volatile var darkSeen = false; private set
     @Volatile var assistantAvailable = false; private set
 
+    /** For the diagnosis dialog: the transaction numbers SystemUI has sent us (the last few different ones). */
+    @Volatile var codesSeen = ""; private set
+    internal fun noteCode(code: Int) {
+        val t = code.toString()
+        if (codesSeen.split(',').contains(t)) return
+        codesSeen = (if (codesSeen.isEmpty()) t else codesSeen + "," + t).split(',').takeLast(12).joinToString(",")
+    }
+
     /** Called on the main thread whenever something above changed. */
     val listeners = ArrayList<() -> Unit>()
 
@@ -87,7 +95,8 @@ object SysUi {
         } catch (t: Throwable) { Log.w("DesktopTaskbar", "split: $t"); false } finally { data.recycle() }
     }
     fun expandNotifications() = call("expandNotificationPanel") { it.expandNotificationPanel() }
-    fun toggleNotifications() = call("toggleNotificationPanel") { it.toggleNotificationPanel() }
+    // 12L's SystemUI has no toggleNotificationPanel: expand is what it offers
+    fun toggleNotifications() = call("expandNotificationPanel") { it.expandNotificationPanel() }
     fun startScreenPinning(taskId: Int) = call("startScreenPinning") { it.startScreenPinning(taskId) }
     fun stopScreenPinning() = call("stopScreenPinning") { it.stopScreenPinning() }
     fun imeSwitcherPressed() = call("onImeSwitcherPressed") { it.onImeSwitcherPressed() }
@@ -109,36 +118,39 @@ object SysUi {
 class TouchInteractionService : Service() {
     private val mainH = Handler(Looper.getMainLooper())
     private val binder = object : IOverviewProxy.Stub() {
+        override fun onTransact(code: Int, data: android.os.Parcel, reply: android.os.Parcel?, flags: Int): Boolean {
+            SysUi.noteCode(code)
+            return super.onTransact(code, data, reply, flags)
+        }
         override fun onInitialize(params: Bundle?) {
             val b = params?.getBinder(KEY_SYSUI_PROXY)
             SysUi.set(if (b != null) ISystemUiProxy.Stub.asInterface(b) else null)
             SysUi.splitBinder = params?.getBinder("extra_shell_split_screen")
-            Log.i(TAG, "SystemUI connected, proxy=${b != null}")
+            Log.i(TAG, "SystemUI connected, proxy=${b != null}, keys=${params?.keySet()}")
             // tell SystemUI the taskbar is the navigation bar (it then draws none of its own and keeps the back gesture)
             mainH.post { (TaskbarCore.instance ?: TaskbarCore.ensure(applicationContext))?.onSysUiConnected() }
         }
         override fun onActiveNavBarRegionChanges(activeRegion: Region?) { SysUi.setRegion(activeRegion) }
         override fun onSystemUiStateChanged(stateFlags: Int) { SysUi.setState(stateFlags) }
         override fun onNavButtonsDarkIntensityChanged(darkIntensity: Float) { SysUi.setDark(darkIntensity) }
-        override fun onAssistantAvailable(available: Boolean, longPressHomeEnabled: Boolean) { SysUi.setAssistant(available) }
+        override fun onAssistantAvailable(available: Boolean) { SysUi.setAssistant(available) }
         // Not used yet (they belong to Overview / gestures / assistant; the next phases). Kept so SystemUI gets an answer.
         // The hardware Recents key, Alt+Tab and the system's own "toggle recents" all arrive here
         override fun onOverviewToggle() { mainH.post { com.android.quickstep.RecentsActivity.toggle(applicationContext) } }
         override fun onOverviewShown(triggeredFromAltTab: Boolean) { mainH.post { if (triggeredFromAltTab) com.android.quickstep.RecentsActivity.quickStep(applicationContext, 1) else com.android.quickstep.RecentsActivity.show(applicationContext) } }
         // Alt released after Alt+Tab: open the selected card
         override fun onOverviewHidden(triggeredFromAltTab: Boolean, triggeredFromHomeKey: Boolean) { mainH.post { if (triggeredFromAltTab && !triggeredFromHomeKey) com.android.quickstep.RecentsActivity.quickCommit() else com.android.quickstep.RecentsActivity.hide() } }
-        override fun onAssistantVisibilityChanged(visibility: Float) {}
-        override fun onAssistantOverrideInvoked(invocationType: Int) {}
         override fun onRotationProposal(rotation: Int, isValid: Boolean) {}
         override fun disable(displayId: Int, state1: Int, state2: Int, animate: Boolean) {}
         override fun onSystemBarAttributesChanged(displayId: Int, behavior: Int) {}
-        override fun onNavigationBarLumaSamplingEnabled(displayId: Int, enable: Boolean) {}
-        override fun enterStageSplitFromRunningApp(leftOrTop: Boolean) {}
-        override fun onTaskbarToggled() { OverviewHooks.taskbarToggled?.invoke() }
+        override fun onBackAction(completed: Boolean, downX: Int, downY: Int, isButton: Boolean, gestureSwipeLeft: Boolean) {}
+        override fun onSplitScreenSecondaryBoundsChanged(bounds: android.graphics.Rect?, insets: android.graphics.Rect?) {}
+        override fun onScreenTurnedOn() {}
     }
 
     override fun onCreate() {
         super.onCreate()
+        created = true
         // SystemUI binds this service at boot: a good moment to switch the taskbar on, without anyone opening Settings
         startTaskbar()
         TaskbarCore.ensure(this)
@@ -176,7 +188,13 @@ class TouchInteractionService : Service() {
         }, android.content.IntentFilter(Intent.ACTION_USER_UNLOCKED))
     }
 
-    override fun onBind(intent: Intent?): IBinder { TaskbarCore.ensure(this); if (allAppsStatus != "registered") registerAllApps(); return binder }
+    override fun onBind(intent: Intent?): IBinder {
+        binds++
+        // whatever goes wrong with the taskbar must never stop SystemUI from getting its connection
+        try { TaskbarCore.ensure(this) } catch (t: Throwable) { Log.e(TAG, "taskbar start failed", t) }
+        try { if (allAppsStatus != "registered") registerAllApps() } catch (t: Throwable) { Log.e(TAG, "all apps action failed", t) }
+        return binder
+    }
 
     override fun onUnbind(intent: Intent?): Boolean {
         SysUi.set(null)
@@ -186,6 +204,8 @@ class TouchInteractionService : Service() {
     companion object {
         /** Shown in the Freeform test dialog. */
         @Volatile var allAppsStatus = "not tried"
+        @Volatile var created = false
+        @Volatile var binds = 0
         private const val TAG = "DesktopQuickstep"
         /** QuickStepContract.KEY_EXTRA_SYSUI_PROXY */
         private const val KEY_SYSUI_PROXY = "extra_sysui_proxy"

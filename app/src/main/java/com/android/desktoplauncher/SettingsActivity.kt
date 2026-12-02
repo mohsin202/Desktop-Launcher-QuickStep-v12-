@@ -539,6 +539,8 @@ class SettingsActivity : Activity() {
         card()
         sw(UiText.text(this, "Enable background blur"), Prefs.K_REC_BLUR, false)
         note(UiText.text(this, "Blurs the wallpaper behind the recent apps screen. Off: a solid Material You colour."))
+        sw(UiText.text(this, "System recents animation"), Prefs.K_REAL_RECENTS, true)
+        note(UiText.text(this, "Opens the recent apps like the stock launcher: the app follows your finger and shrinks into its card. Needs the launcher installed as a system app and connected to SystemUI. Turn off if it misbehaves."))
         sw(UiText.text(this, "Show memory size"), Prefs.K_REC_MEM, false)
         note(UiText.text(this, "Shows the memory in use under the windows, for example 3.45 GB used of 6 GB."))
     }

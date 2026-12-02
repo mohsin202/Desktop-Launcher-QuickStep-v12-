@@ -39,6 +39,7 @@ object Prefs {
     /** Overview: blur the wallpaper behind it (otherwise a solid Material You colour) / show the memory line. */
     const val K_REC_BLUR = "recBlur"
     const val K_REC_MEM = "recMem"
+    const val K_REAL_RECENTS = "realRecents"
     /** The Quickstep build switches its own taskbar service on (needs WRITE_SECURE_SETTINGS). */
     /** Gesture navigation: the taskbar hides in a thin strip (on) or is always shown as a pill (off). */
     const val K_AUTOHIDE = "autoHideBar"
