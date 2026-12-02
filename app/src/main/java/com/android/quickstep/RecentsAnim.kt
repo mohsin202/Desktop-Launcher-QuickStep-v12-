@@ -371,7 +371,7 @@ object RecentsAnim {
         try {
             val tx = SurfaceControl.Transaction()
             tx.setPosition(l, x, y).setScale(l, s, s)
-            try { tx.setCornerRadius(l, radius) } catch (_: Throwable) {}
+            try { tx.javaClass.getMethod("setCornerRadius", SurfaceControl::class.java, java.lang.Float.TYPE).invoke(tx, l, radius) } catch (_: Throwable) {}
             tx.apply(); tx.close()
         } catch (t: Throwable) { Log.w(TAG, "surface: $t") }
     }
