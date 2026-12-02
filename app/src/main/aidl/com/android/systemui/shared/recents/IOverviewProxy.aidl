@@ -16,89 +16,29 @@
 
 package com.android.systemui.shared.recents;
 
+// NOTE: the numbers here are (transaction code read from the ROM's SystemUI) - 1, because the generated code adds FIRST_CALL_TRANSACTION (1).
+
 import android.graphics.Rect;
 import android.graphics.Region;
 import android.os.Bundle;
-import android.view.MotionEvent;
-import com.android.systemui.shared.recents.ISystemUiProxy;
 
-// Next ID: 29
+/**
+ * Android 12L (LineageOS 19.1) version of the interface SystemUI calls on the launcher. Numbers read from the ROM's SystemUI.apk
+ * (SQ3A.220705.004). All oneway.
+ */
 oneway interface IOverviewProxy {
-
-    void onActiveNavBarRegionChanges(in Region activeRegion) = 11;
-
-    void onInitialize(in Bundle params) = 12;
-
-    /**
-     * Sent when overview button is pressed to toggle show/hide of overview.
-     */
     void onOverviewToggle() = 6;
-
-    /**
-     * Sent when overview is to be shown.
-     */
     void onOverviewShown(boolean triggeredFromAltTab) = 7;
-
-    /**
-     * Sent when overview is to be hidden.
-     */
     void onOverviewHidden(boolean triggeredFromAltTab, boolean triggeredFromHomeKey) = 8;
-
-    /**
-     * Sent when device assistant changes its default assistant whether it is available or not.
-     * @param longPressHomeEnabled if 3-button nav assistant can be invoked or not
-     */
-    void onAssistantAvailable(boolean available, boolean longPressHomeEnabled) = 13;
-
-    /**
-     * Sent when the assistant changes how visible it is to the user.
-     */
-    void onAssistantVisibilityChanged(float visibility) = 14;
-
-    /**
-     * Sent when the assistant has been invoked with the given type (defined in AssistManager) and
-     * should be shown. This method should be used if SystemUiProxy#setAssistantOverridesRequested
-     * was previously called including this invocation type.
-     */
-    void onAssistantOverrideInvoked(int invocationType) = 28;
-
-    /**
-     * Sent when some system ui state changes.
-     */
+    void onActiveNavBarRegionChanges(in Region activeRegion) = 11;
+    void onInitialize(in Bundle params) = 12;
+    void onAssistantAvailable(boolean available) = 13;
+    void onBackAction(boolean completed, int downX, int downY, boolean isButton, boolean gestureSwipeLeft) = 15;
     void onSystemUiStateChanged(int stateFlags) = 16;
-
-    /**
-     * Sent when suggested rotation button could be shown
-     */
+    void onSplitScreenSecondaryBoundsChanged(in Rect bounds, in Rect insets) = 17;
     void onRotationProposal(int rotation, boolean isValid) = 18;
-
-    /**
-     * Sent when disable flags change
-     */
     void disable(int displayId, int state1, int state2, boolean animate) = 19;
-
-    /**
-     * Sent when behavior changes. See WindowInsetsController#@Behavior
-     */
     void onSystemBarAttributesChanged(int displayId, int behavior) = 20;
-
-    /**
-     * Sent when the desired dark intensity of the nav buttons has changed
-     */
+    void onScreenTurnedOn() = 21;
     void onNavButtonsDarkIntensityChanged(float darkIntensity) = 22;
-
-    /**
-     * Sent when when navigation bar luma sampling is enabled or disabled.
-     */
-    void onNavigationBarLumaSamplingEnabled(int displayId, boolean enable) = 23;
-
-    /**
-     * Sent when split keyboard shortcut is triggered to enter stage split.
-     */
-    void enterStageSplitFromRunningApp(boolean leftOrTop) = 25;
-
-    /**
-     * Sent when the task bar stash state is toggled.
-     */
-    void onTaskbarToggled() = 27;
 }
