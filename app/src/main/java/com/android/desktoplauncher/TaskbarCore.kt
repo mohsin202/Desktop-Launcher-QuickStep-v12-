@@ -1114,7 +1114,7 @@ class TaskbarView(private val ctx: Context, private val svc: TaskbarHost, privat
                 when {
                     !up -> com.android.quickstep.RecentsAnim.release(vx, false, true)
                     // a quick flick up = Home
-                    speed >= fastPx() && dist >= ctx.dp(30) -> { com.android.quickstep.RecentsAnim.abortToHome(); svc.global(GlobalAct.HOME) }
+                    speed >= fastPx() && dist >= ctx.dp(30) -> com.android.quickstep.RecentsAnim.goHome()
                     // let go at 100 dp or more = Recents; below that the app comes back (or the neighbour app, if pulled sideways far enough)
                     else -> com.android.quickstep.RecentsAnim.release(vx, dist >= ctx.dp(100), false)
                 }
