@@ -17,10 +17,22 @@ import java.io.File
 class App : Application() {
     override fun onCreate() {
         super.onCreate()
-        AppRepo.register(this)
-        TaskbarCore.ensure(this)
-        Thread { AppRepo.load(this) }.start()
-        if (Prefs.bool(this, Prefs.K_FREEFORM, false)) RootSh.probe()
+        // Right after a boot SystemUI binds our service while the storage is still locked: nothing may read our files before the first unlock
+        // (a crash here, in a system app, ends in "Rescue Party" and the recovery).
+        val um = getSystemService(android.os.UserManager::class.java)
+        if (um == null || um.isUserUnlocked) startUp()
+        else registerReceiver(object : android.content.BroadcastReceiver() {
+            override fun onReceive(c: android.content.Context, i: android.content.Intent) { try { unregisterReceiver(this) } catch (_: Throwable) {}; startUp() }
+        }, android.content.IntentFilter(android.content.Intent.ACTION_USER_UNLOCKED))
+    }
+
+    private fun startUp() {
+        try {
+            AppRepo.register(this)
+            TaskbarCore.ensure(this)
+            Thread { try { AppRepo.load(this) } catch (t: Throwable) { android.util.Log.e("DesktopLauncher", "app list", t) } }.start()
+            if (Prefs.bool(this, Prefs.K_FREEFORM, false)) RootSh.probe()
+        } catch (t: Throwable) { android.util.Log.e("DesktopLauncher", "start-up failed", t) }
     }
 }
 

@@ -63,8 +63,16 @@ object Prefs {
     const val K_RECENT = "recentSearches" // last searches, "|" separated
     const val K_DL_DISMISSED = "dlDismissed" // time (ms) when the "downloaded today" card was closed
 
-    private fun sp(c: Context): SharedPreferences =
+    /**
+     * The settings live in credential-protected storage, which can not be read before the first unlock after a boot (the process is
+     * already started then, because SystemUI binds our service). Reading it there throws: that must never crash the app, so until the
+     * unlock the defaults are used (an empty device-protected file).
+     */
+    private fun sp(c: Context): SharedPreferences = try {
         c.applicationContext.getSharedPreferences("desktop", Context.MODE_PRIVATE)
+    } catch (e: IllegalStateException) {
+        c.applicationContext.createDeviceProtectedStorageContext().getSharedPreferences("desktop_locked", Context.MODE_PRIVATE)
+    }
 
     fun language(c: Context) = sp(c).getInt(K_LANGUAGE, 0).coerceIn(0, 1)
     fun setLanguage(c: Context, v: Int) { sp(c).edit().putInt(K_LANGUAGE, v.coerceIn(0, 1)).apply(); Bus.fire() }

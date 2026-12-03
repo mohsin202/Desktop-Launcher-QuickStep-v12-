@@ -1108,7 +1108,30 @@ class TaskbarView(private val ctx: Context, private val svc: TaskbarHost, privat
         vt.computeCurrentVelocity(1000)
         return when (side) { 1 -> vt.xVelocity; 2 -> -vt.xVelocity; else -> -vt.yVelocity }
     }
-    private fun fastPx() = ctx.dp(450).toFloat()   // a flick
+    private fun fastPx() = ctx.dp(250).toFloat()   // a swipe (any quick movement) = Home; Recents needs the finger held still at 100 dp
+
+    // what the finger did lately: to tell a swipe from "pulled up and held"
+    private val sT = LongArray(8); private val sD = FloatArray(8); private var sN = 0
+    private var gMoveAt = 0L; private var gMx = 0f; private var gMy = 0f
+    private fun sampleReset(ev: android.view.MotionEvent) { sN = 0; gMoveAt = ev.eventTime; gMx = ev.rawX; gMy = ev.rawY }
+    private fun sample(ev: android.view.MotionEvent) {
+        val i = sN % 8; sT[i] = ev.eventTime; sD[i] = inward(ev.rawX, ev.rawY); sN++
+        if (Math.hypot((ev.rawX - gMx).toDouble(), (ev.rawY - gMy).toDouble()) >= ctx.dp(3)) { gMx = ev.rawX; gMy = ev.rawY; gMoveAt = ev.eventTime }
+    }
+    /** Speed (px/s, towards the inside) over the last ~150 ms, measured from the touch points themselves. */
+    private fun sampleSpeed(): Float {
+        if (sN < 2) return 0f
+        val n = Math.min(sN, 8)
+        val last = (sN - 1) % 8
+        var best = 0f
+        for (k in 1 until n) {
+            val j = ((sN - 1 - k) % 8 + 8) % 8
+            val dt = sT[last] - sT[j]
+            if (dt > 150) break
+            if (dt >= 30) best = Math.max(best, (sD[last] - sD[j]) * 1000f / dt)
+        }
+        return best
+    }
     private fun slowPx() = ctx.dp(300).toFloat()   // nearly held
 
     /**
@@ -1134,20 +1157,13 @@ class TaskbarView(private val ctx: Context, private val svc: TaskbarHost, privat
         if (gFired) return
         val d = inward(ev.rawX, ev.rawY)
         val ac = across(ev.rawX, ev.rawY)
-        val v = inwardSpeed()
-        if (!gShown && d >= ctx.dp(24) && v < fastPx()) { gShown = true; svc.expandBar() }
+        val v = Math.max(inwardSpeed(), sampleSpeed())
+        // the taskbar comes with a mostly upward drag, never while the finger slides along the handle
+        if (!gShown && !gSide && d >= ctx.dp(24) && d > Math.abs(ac) && v < fastPx()) { gShown = true; svc.expandBar() }
         if (!gTried && (d >= ctx.dp(50) || (gSide && Math.abs(ac) >= ctx.dp(8)))) startAnim()
-        if (gAnim) {
-            com.android.quickstep.RecentsAnim.drag(ac, d)
-            if (!gVib && d >= ctx.dp(100)) { gVib = true; performHapticFeedback(android.view.HapticFeedbackConstants.GESTURE_START) }
-            return
-        }
-        // no system animation: the old way (Recents opens when the finger is far and slow)
-        if (d >= ctx.dp(100) && v < slowPx()) {
-            gFired = true
-            performHapticFeedback(android.view.HapticFeedbackConstants.GESTURE_START)
-            svc.global(GlobalAct.RECENTS)
-        }
+        if (gAnim) com.android.quickstep.RecentsAnim.drag(ac, d)
+        // one vibration at 100 dp: letting go now (finger still) opens Recents; a swipe still goes Home
+        if (!gVib && d >= ctx.dp(100) && !gSide) { gVib = true; performHapticFeedback(android.view.HapticFeedbackConstants.GESTURE_START) }
     }
 
     /** How far the finger went towards the inside of the screen (up for a bottom bar, left / right for a side bar). */
@@ -1169,11 +1185,11 @@ class TaskbarView(private val ctx: Context, private val svc: TaskbarHost, privat
         if (!showNav || !NavMode.gesture(ctx)) return false
         when (ev.actionMasked) {
             android.view.MotionEvent.ACTION_DOWN -> {
-                gx = ev.rawX; gy = ev.rawY; gActive = false; gSide = false; gZone = zoneOf(ev)
+                gx = ev.rawX; gy = ev.rawY; gActive = false; gSide = false; gZone = zoneOf(ev); sampleReset(ev)
                 gVt?.recycle(); gVt = android.view.VelocityTracker.obtain().also { it.addMovement(ev) }
             }
             android.view.MotionEvent.ACTION_MOVE -> {
-                gVt?.addMovement(ev)
+                gVt?.addMovement(ev); sample(ev)
                 if (!gActive && classify(ev)) return true
             }
             android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> { gVt?.recycle(); gVt = null }
@@ -1186,14 +1202,14 @@ class TaskbarView(private val ctx: Context, private val svc: TaskbarHost, privat
         when (ev.actionMasked) {
             android.view.MotionEvent.ACTION_DOWN -> {
                 gx = ev.rawX; gy = ev.rawY; gActive = false; gFired = false; gShown = false; gAnim = false; gSide = false
-                gTried = false; gVib = false; gZone = zoneOf(ev)
+                gTried = false; gVib = false; gZone = zoneOf(ev); sampleReset(ev)
                 gMouse = ev.getToolType(0) == android.view.MotionEvent.TOOL_TYPE_MOUSE
                 if (collapsed) widen(true)
                 gVt?.recycle(); gVt = android.view.VelocityTracker.obtain().also { it.addMovement(ev) }
                 return true
             }
             android.view.MotionEvent.ACTION_MOVE -> {
-                gVt?.addMovement(ev)
+                gVt?.addMovement(ev); sample(ev)
                 if (!gActive) classify(ev)
                 if (gActive) dragStep(ev)
                 return true
@@ -1213,7 +1229,9 @@ class TaskbarView(private val ctx: Context, private val svc: TaskbarHost, privat
             vt?.addMovement(ev)
             vt?.computeCurrentVelocity(1000)
             val vx = vt?.xVelocity ?: 0f
-            val speed = when (side) { 1 -> vt?.xVelocity ?: 0f; 2 -> -(vt?.xVelocity ?: 0f); else -> -(vt?.yVelocity ?: 0f) }
+            sample(ev)
+            val speed = Math.max(when (side) { 1 -> vt?.xVelocity ?: 0f; 2 -> -(vt?.xVelocity ?: 0f); else -> -(vt?.yVelocity ?: 0f) }, sampleSpeed())
+            val held = ev.eventTime - gMoveAt >= 250     // the finger stood still before it lifted
             vt?.recycle()
             val dist = inward(ev.rawX, ev.rawY)
             val fired = gFired; val shown = gShown
@@ -1223,7 +1241,9 @@ class TaskbarView(private val ctx: Context, private val svc: TaskbarHost, privat
             if (anim) {
                 when {
                     !up -> com.android.quickstep.RecentsAnim.release(vx, false, true)
-                    // a quick flick up = Home
+                    // pulled up to 100 dp and held still = Recents
+                    held && dist >= ctx.dp(100) -> com.android.quickstep.RecentsAnim.release(vx, true, false)
+                    // a quick swipe up = Home
                     speed >= fastPx() && dist >= ctx.dp(30) -> com.android.quickstep.RecentsAnim.goHome()
                     // let go at 100 dp or more = Recents; below that the app comes back (or the neighbour app, if pulled sideways far enough)
                     else -> com.android.quickstep.RecentsAnim.release(vx, dist >= ctx.dp(100), false)
@@ -1237,8 +1257,10 @@ class TaskbarView(private val ctx: Context, private val svc: TaskbarHost, privat
             } else if (was && up && !fired) {
                 performHapticFeedback(android.view.HapticFeedbackConstants.GESTURE_END)
                 when {
-                    // a flick up = Home (also when the taskbar had just come up)
-                    speed >= fastPx() && dist >= ctx.dp(40) -> svc.global(GlobalAct.HOME)
+                    // pulled up to 100 dp and held still = Recents
+                    held && dist >= ctx.dp(100) -> svc.global(GlobalAct.RECENTS)
+                    // a quick swipe up = Home (also when the taskbar had just come up)
+                    speed >= fastPx() && dist >= ctx.dp(30) -> svc.global(GlobalAct.HOME)
                     // ended far up, still moving slowly = Recents
                     dist >= ctx.dp(100) -> svc.global(GlobalAct.RECENTS)
                     // a short drag: the taskbar (already up if the drag showed it)

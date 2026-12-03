@@ -152,10 +152,11 @@ class TouchInteractionService : Service() {
         super.onCreate()
         created = true
         // SystemUI binds this service at boot: a good moment to switch the taskbar on, without anyone opening Settings
-        startTaskbar()
-        TaskbarCore.ensure(this)
+        startTaskbar()           // (waits for the first unlock itself)
         registerAllApps()
     }
+
+    private fun unlocked() = getSystemService(android.os.UserManager::class.java)?.isUserUnlocked != false
 
     /**
      * Like the stock Quickstep launcher: tell the accessibility manager what to do for "all apps" (GLOBAL_ACTION_ACCESSIBILITY_ALL_APPS = 14).
@@ -191,7 +192,7 @@ class TouchInteractionService : Service() {
     override fun onBind(intent: Intent?): IBinder {
         binds++
         // whatever goes wrong with the taskbar must never stop SystemUI from getting its connection
-        try { TaskbarCore.ensure(this) } catch (t: Throwable) { Log.e(TAG, "taskbar start failed", t) }
+        try { if (unlocked()) TaskbarCore.ensure(this) } catch (t: Throwable) { Log.e(TAG, "taskbar start failed", t) }
         try { if (allAppsStatus != "registered") registerAllApps() } catch (t: Throwable) { Log.e(TAG, "all apps action failed", t) }
         return binder
     }
