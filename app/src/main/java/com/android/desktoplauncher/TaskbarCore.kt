@@ -105,6 +105,58 @@ class TaskbarCore private constructor(base: Context) : ContextWrapper(base), Tas
         if (v) { if (autoHide()) setExpanded(true) } else setExpanded(false)
     }
     private val stashRun = Runnable { if (drawer == null) setExpanded(false) }
+
+    // ---- Home <-> app: at Home the floating bar sits ~24 dp above the bottom; in an app it goes down to its place (2 dp), like a navigation bar.
+    //      With auto-hide the bar stays out at Home and the gesture handle swallows it when an app opens (and gives it back at Home). ----
+    private var homeLift = false
+    private var wasHome = false
+    private var liftBar: TaskbarView? = null
+    private fun liftPx() = uctx.dp(22)
+    private fun liftOk() = barSide == 0 && (if (gest()) true else Prefs.bool(this, Prefs.K_PILL, false))
+    private fun barWinExtra() = if (homeLift && barSide == 0) liftPx() else 0
+
+    private fun homeSync() {
+        val b = bar ?: return
+        if (b !== liftBar) { liftBar = b; homeLift = false; wasHome = false }
+        val ah = autoHide()
+        if (!liftOk() || !barShown) {
+            if (homeLift) { homeLift = false; b.resetAnim(); applyWindow() }
+            wasHome = false; return
+        }
+        if (homeLift && ah && !expanded) { homeLift = false; b.resetAnim(); wasHome = false }   // the bar was put away by something else
+        val home = focused == null
+        if (home == wasHome) { if (home && ah && !expanded && !homeLift) enterHome(b, true); return }
+        wasHome = home
+        if (home) enterHome(b, ah) else leaveHome(b, ah)
+    }
+
+    private fun enterHome(b: TaskbarView, ah: Boolean) {
+        if (homeLift) return
+        if (ah) {
+            // the handle widens and gives the bar out
+            b.pulse {
+                if (bar !== b || focused != null || homeLift) return@pulse
+                homeLift = true; expanded = true; hoverOpened = false
+                handler.removeCallbacks(stashRun)
+                b.hidePill(); applyWindow(); b.emerge(liftPx().toFloat()); scheduleSample()
+            }
+        } else {
+            homeLift = true; applyWindow(); b.animateLift(liftPx().toFloat(), null)
+        }
+    }
+
+    private fun leaveHome(b: TaskbarView, ah: Boolean) {
+        if (!homeLift) return
+        if (ah && expanded) {
+            // the bar goes down into the handle
+            b.swallow {
+                homeLift = false
+                setExpanded(false)
+                b.resetAnim()
+                if (!expanded) b.gulp() else applyWindow()
+            }
+        } else b.animateLift(0f) { homeLift = false; applyWindow() }
+    }
     private fun gest() = NavMode.gesture(this)
     private fun stripPx() = uctx.dp(24)
     /** Gesture navigation with "Auto-hide taskbar" on: the bar hides in a thin strip. Off: the pill is always shown. */
@@ -130,7 +182,7 @@ class TaskbarCore private constructor(base: Context) : ContextWrapper(base), Tas
     fun setExpanded(on: Boolean) {
         handler.removeCallbacks(stashRun)
         if (!autoHide()) { expanded = false; hoverOpened = false; return }
-        if (!on && inRecents) return
+        if (!on && (inRecents || homeLift)) return
         if (on && drawer == null && !inRecents) handler.postDelayed(stashRun, 5000)
         if (expanded == on) return
         expanded = on
@@ -148,7 +200,12 @@ class TaskbarCore private constructor(base: Context) : ContextWrapper(base), Tas
     }
     override fun barTouched() { if (expanded && drawer == null && !inRecents) { handler.removeCallbacks(stashRun); handler.postDelayed(stashRun, 5000) } }
     override fun barOutside() { if (expanded && drawer == null) setExpanded(false) }
-    override fun appLaunched() { if (autoHide()) { if (drawer != null) closeDrawer(); setExpanded(false) } }
+    override fun appLaunched() {
+        if (autoHide()) { if (drawer != null) closeDrawer(); setExpanded(false) }
+        // an app is opening from Home: the bar already starts going down
+        val b = bar
+        if (b != null && homeLift) { wasHome = false; leaveHome(b, autoHide()) }
+    }
 
     // ---- What is behind the bar decides the colour of the gesture handle and of the bar's buttons ----
     private var inkDark = true
@@ -277,7 +334,7 @@ class TaskbarCore private constructor(base: Context) : ContextWrapper(base), Tas
         val fl = floatingNow()
         val m = uctx.dp(12)
         if (side == 0) {
-            lp.width = MATCH; lp.height = t
+            lp.width = MATCH; lp.height = t + barWinExtra()
             lp.gravity = Gravity.BOTTOM
             lp.x = 0; lp.y = 0
         } else {
@@ -413,7 +470,7 @@ class TaskbarCore private constructor(base: Context) : ContextWrapper(base), Tas
             val ime0 = imeWin || editing || SysUi.has(SysUiState.IME_SHOWING)
             if (ime0 != imeShown) { imeShown = ime0; c2 = true }
             if (c2) bar?.refresh()
-            navWin = detectNavWin(); sync(false); return
+            navWin = detectNavWin(); sync(false); handler.post { homeSync() }; return
         }
         // Keep a short recent-app list, not just windows visible on this exact frame.
         // Order is kept (first opened = first) so the taskbar does not jump around while scrolling.
@@ -431,6 +488,7 @@ class TaskbarCore private constructor(base: Context) : ContextWrapper(base), Tas
         if (changed) bar?.refresh()
         navWin = detectNavWin()
         sync(false)
+        handler.post { homeSync() }
     }
 
     /**
@@ -738,7 +796,7 @@ class TaskbarCore private constructor(base: Context) : ContextWrapper(base), Tas
         if (drawer != null) return
         if (autoHide() && !expanded && bar != null) setExpanded(true)
         val gap = if (floatingNow()) uctx.dp(12) else 0
-        val barH = if (bar != null && barSide == 0) winThick() else 0
+        val barH = if (bar != null && barSide == 0) winThick() + barWinExtra() else 0
         val barW = if (bar != null && barSide != 0) winThick() + gap else 0
         val screenH = screenBounds().height()
         val d = DrawerView(uctx, uctx.dp(if (floatingNow() && barSide == 0 && !autoHide()) 0 else if (floatingNow() && barSide == 0) PILL_GAP_DP else if (floatingNow()) 12 else 8), false, if (barW > 0) barSide else 0, floatingNow() && barW == 0) { closeDrawer() }
@@ -931,6 +989,57 @@ class TaskbarView(private val ctx: Context, private val svc: TaskbarHost, privat
 
     fun curLen() = lenPx
 
+    // ---- Home <-> app animations of the floating bar ----
+    /** Raise the bar by [px] (Home) or lower it (0), then call [end]. */
+    fun animateLift(px: Float, end: (() -> Unit)?) {
+        pillBox.animate().cancel()
+        pillBox.animate().translationY(-px).setDuration(240).setInterpolator(android.view.animation.DecelerateInterpolator(1.6f))
+            .withEndAction { end?.invoke() }.start()
+    }
+
+    /** Everything back to normal (no lift, no swallow / emerge transforms). */
+    fun resetAnim() {
+        pillBox.animate().cancel()
+        pillBox.translationY = 0f; pillBox.scaleX = 1f; pillBox.scaleY = 1f; pillBox.alpha = 1f
+    }
+
+    private fun handleScale() = (ctx.dp(108).toFloat() / Math.max(lenPx, ctx.dp(120)).toFloat()).coerceIn(0.05f, 1f)
+
+    /** The handle widens for a moment (it is about to give the bar out). */
+    fun pulse(end: () -> Unit) {
+        handleV.animate().cancel()
+        handleV.animate().scaleX(1.7f).setDuration(150).withEndAction { end() }.start()
+    }
+
+    /** The handle gets back to its size after it has taken the bar in. */
+    fun gulp() {
+        handleV.animate().cancel()
+        handleV.scaleX = 1.7f
+        handleV.animate().scaleX(1f).setDuration(220).start()
+    }
+
+    fun hidePill() { pillBox.animate().cancel(); pillBox.alpha = 0f }
+
+    /** The bar comes out of the handle: from a thin line at the bottom up to its place, [lift] px above the bottom. */
+    fun emerge(lift: Float) {
+        pillBox.animate().cancel()
+        pillBox.alpha = 0f
+        pillBox.post {
+            pillBox.pivotX = pillBox.width / 2f; pillBox.pivotY = pillBox.height.toFloat()
+            pillBox.scaleX = handleScale(); pillBox.scaleY = 0.15f; pillBox.translationY = 0f; pillBox.alpha = 0.2f
+            pillBox.animate().scaleX(1f).scaleY(1f).alpha(1f).translationY(-lift).setDuration(280)
+                .setInterpolator(android.view.animation.DecelerateInterpolator(1.6f)).start()
+        }
+    }
+
+    /** The bar goes down into the handle (it becomes a thin line at the bottom), then [end]. */
+    fun swallow(end: () -> Unit) {
+        pillBox.animate().cancel()
+        pillBox.pivotX = pillBox.width / 2f; pillBox.pivotY = pillBox.height.toFloat()
+        pillBox.animate().scaleX(handleScale()).scaleY(0.15f).alpha(0f).translationY(0f).setDuration(230)
+            .setInterpolator(android.view.animation.AccelerateDecelerateInterpolator()).withEndAction { end() }.start()
+    }
+
     /** Bottom bar: the pill is a box (icons wide, 48 dp high) at the bottom of the full-size window; otherwise it fills the window. */
     private fun layoutPill() {
         if (body != null) return
@@ -972,7 +1081,8 @@ class TaskbarView(private val ctx: Context, private val svc: TaskbarHost, privat
             // the window is full width: a touch on its empty part (beside the pill) counts as "outside"
             if (!collapsed && body == null && ev.actionMasked == android.view.MotionEvent.ACTION_DOWN) {
                 val x = ev.x.toInt(); val y = ev.y.toInt()
-                if (x < pillBox.left || x > pillBox.right || y < pillBox.top || y > pillBox.bottom) { svc.barOutside(); return true }
+                val ty = pillBox.translationY
+                if (x < pillBox.left || x > pillBox.right || y < pillBox.top + ty || y > pillBox.bottom + ty) { svc.barOutside(); return true }
             }
             svc.barTouched()
         }
