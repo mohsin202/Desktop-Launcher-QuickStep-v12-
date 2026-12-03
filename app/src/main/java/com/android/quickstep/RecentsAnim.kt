@@ -64,7 +64,11 @@ object RecentsAnim {
     private var curX = 0f; private var curY = 0f; private var curS = 1f; private var curR = 0f
     private var curTint = 0f
     private var curD = 0f; private var curUp = 0f
-    @Volatile private var aborted = false       // the finger flicked towards Home before the system had answered
+    @Volatile private var aborted = false       // the finger flicked towards Home: this Recents animation must end on the Home screen
+    @Volatile private var abortedAt = 0L
+
+    /** True for a moment after a flick towards Home: a Recents screen that is only now being started by the system must not stay. */
+    fun skipRecents(): Boolean = aborted && SystemClock.uptimeMillis() - abortedAt < 4000
 
     // the Home screen is under us (no app to lift): the newest recent app is shown as a page instead
     @Volatile private var homeMode = false
@@ -139,7 +143,7 @@ object RecentsAnim {
 
     /** Anything went wrong: leave the system animation. A gesture that was only sideways just goes on without it; the rest shows the plain Recents screen. */
     private fun giveUp() {
-        if (aborted) { finishSystem(false); active = false; main.post { removeStrip(); RecentsActivity.revealDone(); RecentsActivity.hide() }; return }
+        if (aborted) { finishSystem(true); active = false; main.post { removeStrip(); RecentsActivity.revealDone(); RecentsActivity.hide(); startHome() }; return }
         failed()
         finishSystem(false)
         active = false
@@ -184,7 +188,7 @@ object RecentsAnim {
         try {
             val ctl = Class.forName("android.view.IRecentsAnimationController\$Stub").getMethod("asInterface", IBinder::class.java).invoke(null, b)
             val dm = app.resources.displayMetrics
-            if (aborted || !active) {   // the finger had already gone Home: give the app straight back and take the Recents screen away
+            if (!active) {   // nobody wants this animation any more: give the app straight back and take the Recents screen away
                 finishCtl(ctl, false)
                 main.post { active = false; removeStrip(); RecentsActivity.revealDone(); RecentsActivity.hide(); done() }
                 return
@@ -254,6 +258,7 @@ object RecentsAnim {
 
     private fun afterReady() {
         if (!active) return
+        if (decision == 3) { homeNow(); return }
         if (autoOpen) { applyAll(); openNow(); return }
         if (wantNeighbours) { buildStrip(); loadNeighbours() }
         applyAll()
@@ -409,18 +414,46 @@ object RecentsAnim {
         if (toRecents && !cancelled) { decision = 1; if (homeMode) openHome() else openNow() } else settle(vx, cancelled)
     }
 
-    /** The finger went the way of Home: give the app back at once, the caller sends the Home key. */
-    fun abortToHome() {
-        decision = 2; aborted = true
+    /**
+     * The finger flicked up: go Home the way the stock launcher does. The app shrinks away, the system is told the Recents screen stays on top
+     * (finish(true)), then that screen is closed and the Home screen shows. Pressing the Home key during the animation would only cancel it and give the
+     * app back, so nothing else must send Home.
+     */
+    fun goHome() {
+        decision = 3; aborted = true; abortedAt = SystemClock.uptimeMillis()
         peekAnim?.cancel(); animator?.cancel()
-        if (ready) {
-            if (!homeMode) { curD = 0f; curUp = 0f; set(base.left.toFloat(), base.top.toFloat(), 1f, 0f) }
-            finishSystem(false); RecentsActivity.revealDone(); RecentsActivity.hide(); removeStrip(); done()
-        } else {
-            // the system has not answered yet: whatever it sends (or cancels) is handled in onStart / giveUp
-            aborted = true
-            main.postDelayed({ if (aborted && active && !ready) { active = false; RecentsActivity.revealDone(); RecentsActivity.hide() } }, 1500)
+        if (ready) homeNow()
+        else main.postDelayed({ if (aborted && active && !ready) { active = false; RecentsActivity.revealDone(); RecentsActivity.hide(); startHome() } }, 1500)
+    }
+
+    private fun homeNow() {
+        olderV?.visibility = android.view.View.INVISIBLE; newerV?.visibility = android.view.View.INVISIBLE
+        fun end() {
+            finishSystem(true)
+            RecentsActivity.revealDone(); RecentsActivity.hide()
+            startHome()
+            removeStrip(); done()
         }
+        if (homeMode || leash == null) { end(); return }
+        val fx = curX; val fy = curY; val fs = curS; val fr = curR
+        val h = base.height().toFloat(); val w = base.width().toFloat()
+        val ts = 0.55f
+        val tx = base.left + w / 2f - ts * w / 2f; val ty = base.top + h * 0.12f
+        animator = ValueAnimator.ofFloat(0f, 1f).also { a ->
+            a.duration = 160; a.interpolator = android.view.animation.AccelerateInterpolator(1.2f)
+            a.addUpdateListener {
+                val f = it.animatedValue as Float
+                set(fx + (tx - fx) * f, fy + (ty - fy) * f, fs + (ts - fs) * f, fr + (36f - fr) * f)
+            }
+            a.addListener(object : android.animation.AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: android.animation.Animator) { if (animation === animator) end() }
+            })
+            a.start()
+        }
+    }
+
+    private fun startHome() {
+        try { app.startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (_: Throwable) {}
     }
 
     /** The surface goes to the card (and the Recents screen fades in), then the system is told we are done and Recents stays. */

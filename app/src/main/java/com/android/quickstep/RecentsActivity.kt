@@ -112,6 +112,7 @@ class RecentsActivity : Activity() {
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
+        if (RecentsAnim.skipRecents()) { finish(); overridePendingTransition(0, 0); return }   // the finger already flicked to Home
         current = this
         animMode = RecentsAnim.active
         val root = FrameLayout(this)
@@ -302,7 +303,8 @@ class RecentsActivity : Activity() {
             // a phone: every card the same size, one row, the focus card in the middle (like the stock phone overview)
             var x = fx + fw + pageSp
             for (i in 1 until cards.size) { put(cards[i], x, fy, fw, fh); x += fw + pageSp }
-            val btn1 = clearAll
+            val btn1 = if (cards.size > 1) clearAll else null
+            clearAll?.visibility = if (cards.size > 1) View.VISIBLE else View.GONE
             var total1 = x
             if (btn1 != null) {
                 btn1.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED)
@@ -322,7 +324,8 @@ class RecentsActivity : Activity() {
             put(cards[i], x, if (isTop) top else top + th + rowSp + top, tw, th)
             if (isTop) topEnd += tw + pageSp else botEnd += tw + pageSp
         }
-        val btn = clearAll
+        val btn = if (cards.size > 1) clearAll else null
+        clearAll?.visibility = if (cards.size > 1) View.VISIBLE else View.GONE
         var total = Math.max(topEnd, botEnd)
         if (btn != null) {
             btn.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED)
