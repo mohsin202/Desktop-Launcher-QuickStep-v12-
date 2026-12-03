@@ -422,6 +422,8 @@ object RecentsAnim {
     fun goHome() {
         decision = 3; aborted = true; abortedAt = SystemClock.uptimeMillis()
         peekAnim?.cancel(); animator?.cancel()
+        // whatever the system does: shortly after, the Recents screen must be gone and Home must show
+        main.postDelayed({ if (RecentsActivity.isShown() && skipRecents()) { RecentsActivity.revealDone(); RecentsActivity.hide(); startHome() } }, 1200)
         if (ready) homeNow()
         else main.postDelayed({ if (aborted && active && !ready) { active = false; RecentsActivity.revealDone(); RecentsActivity.hide(); startHome() } }, 1500)
     }
