@@ -46,174 +46,60 @@ object RecentsAnim {
     @Volatile var active = false; private set
 
     private lateinit var app: Context
+    private var dens = 3f
     private var controller: Any? = null
     private var leash: SurfaceControl? = null
     private var taskId = -1
     private var base = Rect()          // the app's window on the screen (usually the whole screen)
-    private var ready = false
+    @Volatile private var ready = false
     private var startedAt = 0L
 
     // what the finger / the code wants, applied as soon as the surface is there
     private var wantDx = 0f
     private var wantDy = 0f
-    private var decision = 0           // 0 undecided, 1 recents, 2 back to the app
+    private var lifted = false         // the finger has been above 50 dp: from now on the app follows it, up and down
+    private var decision = 0           // 0 undecided, 1 recents, 2 back to the app / switch
     private var autoOpen = false       // the button: no finger, go straight to the card
     private var animator: ValueAnimator? = null
     private var curX = 0f; private var curY = 0f; private var curS = 1f; private var curR = 0f
+    private var curTint = 0f
+    private var curD = 0f; private var curUp = 0f
+    @Volatile private var aborted = false       // the finger flicked towards Home before the system had answered
 
-    // ------------------------------------------------------------------ sideways: the previous / next app
+    // the Home screen is under us (no app to lift): the newest recent app is shown as a page instead
+    @Volatile private var homeMode = false
+    private var peekF = 0f
+    private var peekAnim: ValueAnimator? = null
 
-    private var sideMode = false
+    // sideways: the neighbour apps
+    private var wantNeighbours = false
+    private var focusPkg: String? = null
     private var nbOlder: RTask? = null; private var nbNewer: RTask? = null
     private var olderPic: Bitmap? = null; private var newerPic: Bitmap? = null
     private var strip: android.widget.FrameLayout? = null
     private var olderV: android.widget.ImageView? = null; private var newerV: android.widget.ImageView? = null
-    private var sideDx = 0f
     private var sideRadius = 0f
-
-    /** The finger started moving along the handle: the app follows it sideways and the neighbour app comes in beside it. */
-    fun beginSide(c: Context, focusedPkg: String?): Boolean {
-        if (!begin(c, false)) return false
-        sideMode = true
-        Thread {
-            try {
-                val list = Recents.load(app)
-                val idx = if (focusedPkg == null) -1 else list.indexOfFirst { it.pkg == focusedPkg }
-                val older = list.getOrNull(idx + 1)
-                val newer = if (idx - 1 >= 0) list[idx - 1] else null
-                val op = older?.let { Recents.snapshot(it.id) }
-                val np = newer?.let { Recents.snapshot(it.id) }
-                main.post { if (active && sideMode) { nbOlder = older; nbNewer = newer; olderPic = op; newerPic = np; applyPics(); if (ready) applySide() } }
-            } catch (t: Throwable) { Log.w(TAG, "neighbours: $t") }
-        }.start()
-        return true
-    }
-
-    private fun buildStrip() {
-        if (strip != null) return
-        try {
-            val w = base.width(); val h = base.height()
-            val dm = app.resources.displayMetrics
-            sideRadius = 28f * dm.density
-            val outline = object : android.view.ViewOutlineProvider() {
-                override fun getOutline(v: android.view.View, o: android.graphics.Outline) { o.setRoundRect(0, 0, v.width, v.height, sideRadius) }
-            }
-            fun iv() = android.widget.ImageView(app).also {
-                it.scaleType = android.widget.ImageView.ScaleType.CENTER_CROP
-                it.setBackgroundColor(0xFF000000.toInt()); it.visibility = android.view.View.INVISIBLE
-                it.outlineProvider = outline; it.clipToOutline = true
-            }
-            val root = android.widget.FrameLayout(app)
-            olderV = iv(); newerV = iv()
-            root.addView(olderV, android.widget.FrameLayout.LayoutParams(w, h)); root.addView(newerV, android.widget.FrameLayout.LayoutParams(w, h))
-            val lp = android.view.WindowManager.LayoutParams(-1, -1, 2038,
-                android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                    android.view.WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or android.view.WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
-                android.graphics.PixelFormat.TRANSLUCENT)
-            lp.layoutInDisplayCutoutMode = android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
-            (app.getSystemService(Context.WINDOW_SERVICE) as android.view.WindowManager).addView(root, lp)
-            strip = root
-            applyPics()
-        } catch (t: Throwable) { Log.w(TAG, "strip: $t"); strip = null; olderV = null; newerV = null }
-    }
-
-    private fun applyPics() {
-        olderV?.let { v -> olderPic?.let { v.setImageBitmap(it) } ?: nbOlder?.let { v.setBackgroundColor(it.color) } }
-        newerV?.let { v -> newerPic?.let { v.setImageBitmap(it) } ?: nbNewer?.let { v.setBackgroundColor(it.color) } }
-    }
-
-    private fun removeStrip() {
-        val s = strip ?: return
-        strip = null; olderV = null; newerV = null
-        try { (app.getSystemService(Context.WINDOW_SERVICE) as android.view.WindowManager).removeViewImmediate(s) } catch (_: Throwable) {}
-    }
-
-    /** The finger moved [dx] pixels along the handle (> 0 = right: the previous app comes from the left). */
-    fun sideDrag(dx: Float) {
-        wantDx = dx
-        if (ready && active && decision == 0) applySide()
-    }
-
-    private fun applySide() {
-        val w = base.width().toFloat()
-        val has = if (wantDx > 0) nbOlder != null else nbNewer != null
-        val d = if (has || wantDx == 0f) wantDx else wantDx * 0.25f      // nothing on that side: the app only gives a little
-        val s = 1f - 0.08f * Math.min(1f, Math.abs(d) / (w * 0.5f))
-        placeSide(d, s, has)
-    }
-
-    private fun placeSide(d: Float, s: Float, has: Boolean) {
-        val w = base.width().toFloat(); val h = base.height().toFloat()
-        sideDx = d
-        val r = sideRadius * Math.min(1f, Math.abs(d) / (w * 0.15f))
-        val cx = base.left + w / 2f + d; val cy = base.top + h / 2f
-        set(cx - s * w / 2f, cy - s * h / 2f, s, r)
-        val older = olderV; val newer = newerV
-        if (older == null || newer == null) return
-        older.visibility = if (has && d > 0) android.view.View.VISIBLE else android.view.View.INVISIBLE
-        newer.visibility = if (has && d < 0) android.view.View.VISIBLE else android.view.View.INVISIBLE
-        val gap = w * 0.03f
-        val v = if (d > 0) older else newer
-        val sign = if (d > 0) 1f else -1f
-        v.scaleX = s; v.scaleY = s
-        v.translationX = d - sign * (w + gap)
-    }
-
-    /** Finger lifted: [vx] is its sideways speed in px/s. The neighbour app is shown if it was pulled far enough or flicked. */
-    fun sideEnd(vx: Float, cancelled: Boolean) {
-        if (!ready || !active) { decision = 2; return }
-        val w = base.width().toFloat()
-        val d0 = sideDx
-        val sign = if (d0 > 0) 1f else -1f
-        val task = if (d0 > 0) nbOlder else nbNewer
-        val fast = Math.abs(vx) > 700f * app.resources.displayMetrics.density && (vx > 0) == (d0 > 0)
-        val commit = !cancelled && task != null && strip != null && (Math.abs(d0) > w * 0.35f || fast)
-        decision = if (commit) 1 else 2
-        val s0 = 1f - 0.08f * Math.min(1f, Math.abs(d0) / (w * 0.5f))
-        animator?.cancel()
-        animator = ValueAnimator.ofFloat(0f, 1f).also { a ->
-            a.duration = if (commit) 230 else 200; a.interpolator = DecelerateInterpolator(1.5f)
-            val gap = w * 0.03f
-            a.addUpdateListener {
-                val f = it.animatedValue as Float
-                if (commit) placeSide(d0 + (sign * (w + gap) - d0) * f, s0 + (1f - s0) * f, true)
-                else placeSide(d0 * (1f - f), s0 + (1f - s0) * f, task != null)
-            }
-            a.addListener(object : android.animation.AnimatorListenerAdapter() {
-                override fun onAnimationEnd(animation: android.animation.Animator) {
-                    if (animation !== animator) return
-                    if (commit) {
-                        // the neighbour's picture now covers the screen: bring the task itself, then take the picture away
-                        finishSystem(false)
-                        RecentsActivity.hide()
-                        try { Recents.open(app, task!!) } catch (_: Throwable) {}
-                        done(); sideMode = false
-                        main.postDelayed({ removeStrip() }, 500)
-                    } else {
-                        finishSystem(false)
-                        RecentsActivity.hide()
-                        done(); sideMode = false
-                        removeStrip()
-                    }
-                }
-            })
-            a.start()
-        }
-    }
 
     fun available(c: Context): Boolean =
         !disabled && android.os.Build.VERSION.SDK_INT >= 31 && com.android.desktoplauncher.Prefs.bool(c, com.android.desktoplauncher.Prefs.K_REAL_RECENTS, true)
 
     // ------------------------------------------------------------------ starting
 
-    /** Starts the system animation. Returns false when it could not be started (the caller then shows Recents the old way). */
+    /**
+     * Starts the system animation. Returns false when it could not be started (the caller then shows Recents the old way).
+     * [auto]: the Recents button (no finger). [focusedPkg]: the app that is open now, to find its neighbours for the sideways swipe.
+     */
     @Synchronized
-    fun begin(c: Context, auto: Boolean): Boolean {
+    fun begin(c: Context, auto: Boolean, focusedPkg: String? = null): Boolean {
         if (active || RecentsActivity.isShown()) return false
         if (!available(c)) return false
         app = c.applicationContext
+        dens = app.resources.displayMetrics.density
         reset()
         autoOpen = auto
+        wantNeighbours = !auto
+        focusPkg = focusedPkg
+        sideRadius = 28f * dens
         startedAt = SystemClock.uptimeMillis()
         return try {
             val atm = Class.forName("android.app.ActivityTaskManager").getMethod("getService").invoke(null)!!
@@ -240,23 +126,29 @@ object RecentsAnim {
     private val watchdog = Runnable { if (active && !ready) { Log.w(TAG, "recents animation: no answer from the system"); giveUp() } }
 
     private fun reset() {
-        animator?.cancel(); animator = null
+        animator?.cancel(); animator = null; peekAnim?.cancel(); peekAnim = null
         controller = null; leash = null; taskId = -1; ready = false
-        wantDx = 0f; wantDy = 0f; decision = 0; autoOpen = false
-        sideMode = false; nbOlder = null; nbNewer = null; olderPic = null; newerPic = null; sideDx = 0f
+        wantDx = 0f; wantDy = 0f; decision = 0; autoOpen = false; lifted = false
+        curX = 0f; curY = 0f; curS = 1f; curR = 0f; curTint = 0f; curD = 0f; curUp = 0f
+        homeMode = false; peekF = 0f; aborted = false
+        nbOlder = null; nbNewer = null; olderPic = null; newerPic = null
         removeStrip()
-        curX = 0f; curY = 0f; curS = 1f; curR = 0f
     }
 
     private fun failed() { failures++; if (failures >= 2) { disabled = true; Log.w(TAG, "recents animation switched off") } }
 
-    /** Anything went wrong: leave the system animation and show the plain Recents screen. */
+    /** Anything went wrong: leave the system animation. A gesture that was only sideways just goes on without it; the rest shows the plain Recents screen. */
     private fun giveUp() {
+        if (aborted) { finishSystem(false); active = false; main.post { removeStrip(); RecentsActivity.revealDone(); RecentsActivity.hide() }; return }
         failed()
         finishSystem(false)
         active = false
-        if (sideMode) { sideMode = false; main.post { removeStrip(); RecentsActivity.revealDone(); RecentsActivity.hide() }; return }
-        main.post { if (!RecentsActivity.isShown()) RecentsActivity.show(app) else RecentsActivity.revealDone() }
+        val quiet = wantNeighbours && !autoOpen && wantDy < 100f * dens
+        main.post {
+            removeStrip()
+            if (quiet) { RecentsActivity.revealDone(); RecentsActivity.hide() }
+            else if (!RecentsActivity.isShown()) RecentsActivity.show(app) else RecentsActivity.revealDone()
+        }
     }
 
     // ------------------------------------------------------------------ the system calls us
@@ -291,10 +183,28 @@ object RecentsAnim {
     private fun onStart(b: IBinder, apps: Array<Any>) {
         try {
             val ctl = Class.forName("android.view.IRecentsAnimationController\$Stub").getMethod("asInterface", IBinder::class.java).invoke(null, b)
-            if (apps.isEmpty()) {   // nothing to lift (the Home screen is under us): the system gets told we are done and Recents simply stays
-                synchronized(this) { controller = ctl; ready = true }
+            val dm = app.resources.displayMetrics
+            if (aborted || !active) {   // the finger had already gone Home: give the app straight back and take the Recents screen away
+                finishCtl(ctl, false)
+                main.post { active = false; removeStrip(); RecentsActivity.revealDone(); RecentsActivity.hide(); done() }
+                return
+            }
+            if (apps.isEmpty()) {
+                // nothing to lift (the Home screen is under us). The button: Recents simply stays. A finger: we keep the system waiting and show the newest app as a page.
+                if (autoOpen) {
+                    synchronized(this) { controller = ctl; ready = true }
+                    main.removeCallbacks(watchdog)
+                    main.post { RecentsActivity.revealDone(); finishSystem(true); done() }
+                    return
+                }
+                synchronized(this) {
+                    controller = ctl; homeMode = true
+                    base = Rect(0, 0, dm.widthPixels, dm.heightPixels)
+                    ready = true
+                }
                 main.removeCallbacks(watchdog)
-                main.post { RecentsActivity.revealDone(); finishSystem(true); done() }
+                main.postDelayed(safety, 8000)
+                main.post { afterReady() }
                 return
             }
             val cls = apps.first().javaClass
@@ -305,12 +215,12 @@ object RecentsAnim {
             val pos = try { cls.getField("position").get(t) as Point } catch (_: Throwable) { Point(bounds.left, bounds.top) }
             synchronized(this) {
                 controller = ctl; leash = lf; taskId = tid
-                base = Rect(bounds); if (base.isEmpty) base = Rect(0, 0, app.resources.displayMetrics.widthPixels, app.resources.displayMetrics.heightPixels)
+                base = Rect(bounds); if (base.isEmpty) base = Rect(0, 0, dm.widthPixels, dm.heightPixels)
                 curX = pos.x.toFloat(); curY = pos.y.toFloat(); curS = 1f
                 ready = true
             }
             main.removeCallbacks(watchdog)
-            main.postDelayed(safety, 6000)
+            main.postDelayed(safety, 8000)
             Thread { freshPicture(ctl, tid) }.start()
             main.post { afterReady() }
         } catch (t: Throwable) {
@@ -334,35 +244,145 @@ object RecentsAnim {
         } catch (t: Throwable) { Log.w(TAG, "screenshotTask: $t") }
     }
 
-    private val safety = Runnable { if (active) { Log.w(TAG, "recents animation: not finished in time"); finishSystem(false); active = false; if (sideMode) { sideMode = false; removeStrip(); RecentsActivity.hide() }; RecentsActivity.revealDone() } }
-
-    // ------------------------------------------------------------------ moving the app's surface
+    private val safety = Runnable {
+        if (active) {
+            Log.w(TAG, "recents animation: not finished in time")
+            finishSystem(false); active = false; removeStrip()
+            RecentsActivity.revealDone(); RecentsActivity.hide()
+        }
+    }
 
     private fun afterReady() {
         if (!active) return
-        if (sideMode) { buildStrip(); applySide(); if (decision == 2) backNow(false); return }
-        applyDrag()
-        if (autoOpen) openNow()
-        else if (decision == 1) openNow()
-        else if (decision == 2) backNow(false)
+        if (autoOpen) { applyAll(); openNow(); return }
+        if (wantNeighbours) { buildStrip(); loadNeighbours() }
+        applyAll()
+        when (decision) {
+            1 -> if (homeMode) openHome() else openNow()
+            2 -> settle(0f, true)
+        }
     }
 
-    /** The finger moved: [dx], [dy] are pixels from where it went down (dy > 0 = up). */
+    // ------------------------------------------------------------------ the neighbours (previous / next app)
+
+    private fun loadNeighbours() {
+        val pkg = focusPkg
+        Thread {
+            try {
+                val list = Recents.load(app)
+                val idx = if (homeMode || pkg == null) -1 else list.indexOfFirst { it.pkg == pkg }
+                val older = list.getOrNull(idx + 1)
+                val newer = if (!homeMode && idx - 1 >= 0) list[idx - 1] else null
+                val op = older?.let { Recents.snapshot(it.id) }
+                val np = newer?.let { Recents.snapshot(it.id) }
+                main.post { if (active) { nbOlder = older; nbNewer = newer; olderPic = op; newerPic = np; applyPics(); if (ready && decision == 0) applyAll() } }
+            } catch (t: Throwable) { Log.w(TAG, "neighbours: $t") }
+        }.start()
+    }
+
+    private fun buildStrip() {
+        if (strip != null) return
+        try {
+            val w = base.width(); val h = base.height()
+            val outline = object : android.view.ViewOutlineProvider() {
+                override fun getOutline(v: android.view.View, o: android.graphics.Outline) { o.setRoundRect(0, 0, v.width, v.height, sideRadius) }
+            }
+            fun iv() = android.widget.ImageView(app).also {
+                it.scaleType = android.widget.ImageView.ScaleType.CENTER_CROP
+                it.setBackgroundColor(0xFF000000.toInt()); it.visibility = android.view.View.INVISIBLE
+                it.outlineProvider = outline; it.clipToOutline = true
+            }
+            val root = android.widget.FrameLayout(app)
+            olderV = iv(); newerV = iv()
+            root.addView(olderV, android.widget.FrameLayout.LayoutParams(w, h)); root.addView(newerV, android.widget.FrameLayout.LayoutParams(w, h))
+            val lp = android.view.WindowManager.LayoutParams(-1, -1, 2038,
+                android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                    android.view.WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or android.view.WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                android.graphics.PixelFormat.TRANSLUCENT)
+            lp.layoutInDisplayCutoutMode = android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            (app.getSystemService(Context.WINDOW_SERVICE) as android.view.WindowManager).addView(root, lp)
+            strip = root
+            applyPics()
+        } catch (t: Throwable) { Log.w(TAG, "strip: $t"); strip = null; olderV = null; newerV = null }
+    }
+
+    private fun applyPics() {
+        olderV?.let { v -> olderPic?.let { v.setImageBitmap(it) } ?: nbOlder?.let { v.setBackgroundColor(it.color) } }
+        newerV?.let { v -> newerPic?.let { v.setImageBitmap(it) } ?: nbNewer?.let { v.setBackgroundColor(it.color) } }
+    }
+
+    private fun removeStrip() {
+        val s = strip ?: return
+        strip = null; olderV = null; newerV = null
+        try { (app.getSystemService(Context.WINDOW_SERVICE) as android.view.WindowManager).removeViewImmediate(s) } catch (_: Throwable) {}
+    }
+
+    // ------------------------------------------------------------------ moving the app's surface
+
+    /**
+     * The finger moved: [dx], [dy] are pixels from where it went down (dx > 0 = right, dy > 0 = up).
+     * Under 50 dp the app stays; from 51 dp on it follows the finger (also back down). Sideways, the neighbour page comes in beside it.
+     */
     fun drag(dx: Float, dy: Float) {
         wantDx = dx; wantDy = dy
-        if (ready && active && decision == 0) applyDrag()
+        if (!lifted && dy >= 50f * dens) lifted = true
+        if (ready && active && decision == 0) applyAll()
     }
 
-    private fun applyDrag() {
+    private fun applyAll() {
+        val w = base.width().toFloat()
+        val hasSide = if (wantDx > 0) nbOlder != null else (nbNewer != null && !homeMode)
+        val d = if (hasSide || wantDx == 0f) wantDx else wantDx * 0.25f      // nothing on that side: the app only gives a little
+        val up = if (lifted && !homeMode) Math.max(0f, wantDy) else 0f
+        val tint = if (lifted || homeMode) (wantDy / (100f * dens)).coerceIn(0f, 1f) else 0f
+        if (homeMode) {
+            val want = nbOlder != null && wantDy >= 100f * dens
+            peekTo(if (want) 1f else 0f)
+        }
+        placeAt(d, up, hasSide, tint)
+    }
+
+    private fun peekTo(t: Float) {
+        if (Math.abs(t - (peekAnim?.animatedValue as? Float ?: peekF)) < 0.01f && peekAnim?.isRunning == true) return
+        if (peekAnim == null && peekF == t) return
+        peekAnim?.cancel()
+        val from = peekF
+        peekAnim = ValueAnimator.ofFloat(from, t).also { a ->
+            a.duration = 180; a.interpolator = DecelerateInterpolator(1.5f)
+            a.addUpdateListener { peekF = it.animatedValue as Float; if (active && decision == 0) placeAt(curD, curUp, curD != 0f, curTint) }
+            a.start()
+        }
+    }
+
+    private fun placeAt(d: Float, up: Float, has: Boolean, tint: Float) {
         val w = base.width().toFloat(); val h = base.height().toFloat()
-        val up = wantDy.coerceAtLeast(0f)
+        curD = d; curUp = up; curTint = tint
         val p = (up / (h * 0.55f)).coerceIn(0f, 1f)
-        val s = 1f - 0.42f * p
-        // the app follows the finger: its middle goes up with it and sideways a little
-        val cx = base.left + w / 2f + wantDx * 0.6f
+        val sUp = 1f - 0.42f * p
+        val sSide = 1f - 0.08f * Math.min(1f, Math.abs(d) / (w * 0.5f))
+        val s = sUp * sSide
+        val r = sideRadius * Math.min(1f, up / (60f * dens) + Math.abs(d) / (w * 0.15f))
+        val cx = base.left + w / 2f + d
         val cy = base.top + h / 2f - up * 0.62f
-        set(cx - s * w / 2f, cy - s * h / 2f, s, 28f * p)
-        RecentsActivity.reveal(p)
+        if (!homeMode) set(cx - s * w / 2f, cy - s * h / 2f, s, r)
+        val older = olderV; val newer = newerV
+        if (older != null && newer != null) {
+            val gap = w * 0.03f
+            newer.visibility = android.view.View.INVISIBLE
+            if (homeMode && peekF > 0f && nbOlder != null) {
+                older.visibility = android.view.View.VISIBLE
+                older.scaleX = 0.92f; older.scaleY = 0.92f; older.translationY = 0f
+                older.translationX = -(w + gap) + peekF * (0.62f * w + gap)
+            } else if (has && d > 0) {
+                older.visibility = android.view.View.VISIBLE; older.scaleX = s; older.scaleY = s
+                older.translationX = d - (w + gap); older.translationY = -up * 0.62f
+            } else older.visibility = android.view.View.INVISIBLE
+            if (!homeMode && has && d < 0) {
+                newer.visibility = android.view.View.VISIBLE; newer.scaleX = s; newer.scaleY = s
+                newer.translationX = d + (w + gap); newer.translationY = -up * 0.62f
+            }
+        }
+        RecentsActivity.reveal(tint, 0f)
     }
 
     private fun set(x: Float, y: Float, s: Float, radius: Float) {
@@ -376,22 +396,32 @@ object RecentsAnim {
         } catch (t: Throwable) { Log.w(TAG, "surface: $t") }
     }
 
-    /** Finger lifted. [toRecents] true: land on the card; false: return to the app (then [onBack] runs, e.g. to show the taskbar). */
-    fun end(toRecents: Boolean, onBack: (() -> Unit)? = null) {
-        backCallback = onBack
-        decision = if (toRecents) 1 else 2
-        if (ready && active) { if (toRecents) openNow() else backNow(false) }
+    // ------------------------------------------------------------------ the finger lifts
+
+    /**
+     * [toRecents]: the finger was at 100 dp or more: the app becomes a card and Recents stays. Otherwise the neighbour app is brought if the page was
+     * pulled far enough (or flicked: [vx] px/s), else everything goes back to the app. [cancelled]: the touch was cancelled.
+     */
+    fun release(vx: Float, toRecents: Boolean, cancelled: Boolean) {
+        peekAnim?.cancel()
+        if (!active) return
+        if (!ready) { decision = if (toRecents && !cancelled) 1 else 2; return }
+        if (toRecents && !cancelled) { decision = 1; if (homeMode) openHome() else openNow() } else settle(vx, cancelled)
     }
-    private var backCallback: (() -> Unit)? = null
 
     /** The finger went the way of Home: give the app back at once, the caller sends the Home key. */
     fun abortToHome() {
-        decision = 2
-        if (ready) { animator?.cancel(); setFull(); finishSystem(false); done() } else { giveUp0() }
+        decision = 2; aborted = true
+        peekAnim?.cancel(); animator?.cancel()
+        if (ready) {
+            if (!homeMode) { curD = 0f; curUp = 0f; set(base.left.toFloat(), base.top.toFloat(), 1f, 0f) }
+            finishSystem(false); RecentsActivity.revealDone(); RecentsActivity.hide(); removeStrip(); done()
+        } else {
+            // the system has not answered yet: whatever it sends (or cancels) is handled in onStart / giveUp
+            aborted = true
+            main.postDelayed({ if (aborted && active && !ready) { active = false; RecentsActivity.revealDone(); RecentsActivity.hide() } }, 1500)
+        }
     }
-    private fun giveUp0() { finishSystem(false); active = false; RecentsActivity.revealDone(); RecentsActivity.hide() }
-
-    private fun setFull() { set(base.left.toFloat(), base.top.toFloat(), 1f, 0f) }
 
     /** The surface goes to the card (and the Recents screen fades in), then the system is told we are done and Recents stays. */
     private fun openNow() {
@@ -400,23 +430,24 @@ object RecentsAnim {
             if (SystemClock.uptimeMillis() - startedAt < 1500) { main.postDelayed({ if (active && ready && (decision == 1 || autoOpen)) openNow() }, 40) } else giveUp()
             return
         }
+        olderV?.visibility = android.view.View.INVISIBLE; newerV?.visibility = android.view.View.INVISIBLE
         val w = base.width().toFloat()
         val toS = card.width() / w
-        val fx = curX; val fy = curY; val fs = curS; val fr = curR
-        val p0 = (1f - fs) / 0.42f
+        val fx = curX; val fy = curY; val fs = curS; val fr = curR; val t0 = curTint
         animator?.cancel()
         animator = ValueAnimator.ofFloat(0f, 1f).also { a ->
             a.duration = 280; a.interpolator = DecelerateInterpolator(1.5f)
             a.addUpdateListener {
                 val f = it.animatedValue as Float
                 set(fx + (card.left - fx) * f, fy + (card.top - fy) * f, fs + (toS - fs) * f, fr + (24f - fr) * f)
-                RecentsActivity.reveal((p0 + (1f - p0) * f).coerceIn(0f, 1f))
+                RecentsActivity.reveal(t0 + (1f - t0) * f, f)
             }
             a.addListener(object : android.animation.AnimatorListenerAdapter() {
                 override fun onAnimationEnd(animation: android.animation.Animator) {
                     if (animation !== animator) return
                     RecentsActivity.revealDone()
                     finishSystem(true)
+                    removeStrip()
                     done()
                 }
             })
@@ -424,25 +455,71 @@ object RecentsAnim {
         }
     }
 
-    /** Back to full screen, then the system gets the app back. */
-    private fun backNow(unused: Boolean) {
-        val fx = curX; val fy = curY; val fs = curS; val fr = curR
-        val p0 = ((1f - fs) / 0.42f).coerceIn(0f, 1f)
+    /** Home screen: the newest app's page rises into its card and Recents stays. */
+    private fun openHome() {
+        val v = olderV; val card = RecentsActivity.focusRect()
+        if (v == null || nbOlder == null || strip == null || v.visibility != android.view.View.VISIBLE) {
+            RecentsActivity.revealDone(); finishSystem(true); removeStrip(); done(); return
+        }
+        if (card == null) {
+            if (SystemClock.uptimeMillis() - startedAt < 1500) main.postDelayed({ if (active && ready && decision == 1) openHome() }, 40) else giveUp()
+            return
+        }
+        val w = base.width().toFloat(); val h = base.height().toFloat()
+        val c0x = w / 2f + v.translationX; val c0y = h / 2f + v.translationY; val s0 = v.scaleX
+        val c1x = card.centerX(); val c1y = card.centerY(); val s1 = card.width() / w
+        val t0 = curTint
         animator?.cancel()
         animator = ValueAnimator.ofFloat(0f, 1f).also { a ->
-            a.duration = 200; a.interpolator = DecelerateInterpolator(1.4f)
+            a.duration = 280; a.interpolator = DecelerateInterpolator(1.5f)
             a.addUpdateListener {
                 val f = it.animatedValue as Float
-                set(fx + (base.left - fx) * f, fy + (base.top - fy) * f, fs + (1f - fs) * f, fr * (1f - f))
-                RecentsActivity.reveal(p0 * (1f - f))
+                val s = s0 + (s1 - s0) * f
+                v.scaleX = s; v.scaleY = s
+                v.translationX = (c0x + (c1x - c0x) * f) - w / 2f; v.translationY = (c0y + (c1y - c0y) * f) - h / 2f
+                RecentsActivity.reveal(t0 + (1f - t0) * f, f)
             }
             a.addListener(object : android.animation.AnimatorListenerAdapter() {
                 override fun onAnimationEnd(animation: android.animation.Animator) {
                     if (animation !== animator) return
+                    RecentsActivity.revealDone()
+                    finishSystem(true)
+                    removeStrip()
+                    done()
+                }
+            })
+            a.start()
+        }
+    }
+
+    /** Back to the app, or on to the neighbour app when it was pulled far enough (or flicked); then the system gets the app back. */
+    private fun settle(vx: Float, cancelled: Boolean) {
+        val w = base.width().toFloat()
+        val d0 = curD; val up0 = curUp; val t0 = curTint
+        val sign = if (d0 > 0) 1f else -1f
+        val task = if (d0 > 0) nbOlder else if (!homeMode) nbNewer else null
+        val fast = Math.abs(vx) > 700f * dens && (vx > 0) == (d0 > 0)
+        val commit = !cancelled && task != null && strip != null && (Math.abs(d0) > w * 0.35f || fast) && curUp < 100f * dens
+        decision = if (commit) 1 else 2
+        val gap = w * 0.03f
+        val peek0 = peekF
+        animator?.cancel()
+        animator = ValueAnimator.ofFloat(0f, 1f).also { a ->
+            a.duration = if (commit) 230 else 200; a.interpolator = DecelerateInterpolator(1.5f)
+            a.addUpdateListener {
+                val f = it.animatedValue as Float
+                peekF = peek0 * (1f - f)
+                if (commit) placeAt(d0 + (sign * (w + gap) - d0) * f, up0 * (1f - f), true, t0 * (1f - f))
+                else placeAt(d0 * (1f - f), up0 * (1f - f), task != null && d0 != 0f, t0 * (1f - f))
+            }
+            a.addListener(object : android.animation.AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: android.animation.Animator) {
+                    if (animation !== animator) return
+                    // with the neighbour's picture covering the screen, the task itself is brought and the picture goes a moment later
                     finishSystem(false)
                     RecentsActivity.hide()
+                    if (commit) { try { Recents.open(app, task!!) } catch (_: Throwable) {}; main.postDelayed({ removeStrip() }, 500) } else removeStrip()
                     done()
-                    backCallback?.invoke(); backCallback = null
                 }
             })
             a.start()
@@ -455,6 +532,10 @@ object RecentsAnim {
     private fun finishSystem(toRecents: Boolean) {
         val ctl = controller ?: return
         controller = null
+        finishCtl(ctl, toRecents)
+    }
+
+    private fun finishCtl(ctl: Any, toRecents: Boolean) {
         try {
             val m2 = ctl.javaClass.methods.firstOrNull { it.name == "finish" && it.parameterTypes.size == 2 }
             if (m2 != null) m2.invoke(ctl, toRecents, false)

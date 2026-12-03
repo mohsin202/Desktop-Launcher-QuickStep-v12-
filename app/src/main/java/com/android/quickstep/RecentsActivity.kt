@@ -67,7 +67,7 @@ class RecentsActivity : Activity() {
 
         // ---- the system recents animation (RecentsAnim) moves the app's surface; this screen fades in with it
         fun focusRect(): RectF? = current?.focusRectNow()
-        fun reveal(p: Float) { current?.revealNow(p) }
+        fun reveal(bg: Float, cards: Float) { current?.revealNow(bg, cards) }
         fun revealDone() { current?.revealEnd() }
         fun freshPicture(taskId: Int, b: Bitmap) { current?.cards?.firstOrNull { it.task.id == taskId }?.setPicture(b) }
         /** The Recents button / key: with the system animation (the app rises into its card) when available, the plain screen otherwise. */
@@ -93,7 +93,8 @@ class RecentsActivity : Activity() {
     private var bgFill: android.graphics.drawable.ColorDrawable? = null
     private var animMode = false          // opened by the system recents animation: it reveals this screen instead of enter()
     private var laidOut = false
-    private var lastReveal = 0f
+    private var lastBg = 0f
+    private var lastCards = 0f
     private lateinit var grid: Grid
     private var vw = 0; private var vh = 0; private var reserveB = 0
     private var selCard: TaskCard? = null
@@ -122,7 +123,7 @@ class RecentsActivity : Activity() {
                 if (windowManager.isCrossWindowBlurEnabled) { window.setBackgroundBlurRadius(dp(64)); blurred = true }
             } catch (_: Throwable) {}
         }
-        root.setBackgroundColor(if (blurred) (Colors.surfaceSolid(this) and 0x00FFFFFF) or 0x73000000 else Colors.surfaceSolid(this))
+        root.setBackgroundColor(if (blurred) (bgColor() and 0x00FFFFFF) or 0x73000000 else bgColor())
         // Built after the first layout (not inside it), once the size is known
         root.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
             if (!built && v.width > 0 && v.height > 0) v.post { if (!built) safeRebuild(v.width, v.height) }
@@ -153,7 +154,7 @@ class RecentsActivity : Activity() {
         root.addView(splitHint, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL).also { it.topMargin = dp(12) })
         setContentView(root)
         paintSystemBars(blurred)
-        if (animMode) revealNow(0f)
+        if (animMode) revealNow(0f, 0f)
         tasks = Recents.load(this)
     }
 
@@ -163,7 +164,7 @@ class RecentsActivity : Activity() {
      * give the bar icons the matching light / dark look.
      */
     private fun paintSystemBars(blurred: Boolean) {
-        val surface = Colors.surfaceSolid(this)
+        val surface = bgColor()
         val fill = if (blurred) (surface and 0x00FFFFFF) or 0x73000000 else surface
         try { bgFill = android.graphics.drawable.ColorDrawable(fill); window.setBackgroundDrawable(bgFill) } catch (_: Throwable) {}
         val r = (surface shr 16) and 0xFF; val g = (surface shr 8) and 0xFF; val b = surface and 0xFF
@@ -180,6 +181,12 @@ class RecentsActivity : Activity() {
             }
         } catch (_: Throwable) {}
     }
+
+    /** The Overview's background: a middle Material You tone (the white cards stand out against it), dark in the dark theme. */
+    private fun bgColor(): Int =
+        if (Colors.night(this)) Colors.surfaceSolid(this)
+        else if (Build.VERSION.SDK_INT >= 31) try { getColor(android.R.color.system_neutral1_300) } catch (_: Throwable) { 0xFFC6C6CA.toInt() }
+        else 0xFFC6C6CA.toInt()
 
     /** "3.45 GB used of 6 GB" */
     private fun memoryText(): String = try {
@@ -202,11 +209,13 @@ class RecentsActivity : Activity() {
     }
 
     /** [p] 0..1: how far the app has gone up/into its card. The screen's colour and the other cards fade in with it; the first card's picture is the app itself. */
-    private fun revealNow(p: Float) {
-        lastReveal = p
-        val a = p.coerceIn(0f, 1f)
-        bgFill?.alpha = (a * 255).toInt()
-        rootV.background?.alpha = (a * 255).toInt()
+    private fun revealNow(bg: Float, cardsA: Float) {
+        lastBg = bg; lastCards = cardsA
+        val b = bg.coerceIn(0f, 1f)
+        val a = cardsA.coerceIn(0f, 1f)
+        // the screen's colour comes in slowly while the finger rises (solid at 100 dp); the cards only when the app lands on its card
+        bgFill?.alpha = (b * 255).toInt()
+        rootV.background?.alpha = (b * 255).toInt()
         scroll.alpha = a; empty.alpha = a; emptyIcon.alpha = a; memory.alpha = a
         cards.firstOrNull()?.thumbVisible(false)
     }
@@ -241,7 +250,7 @@ class RecentsActivity : Activity() {
             empty.setOnClickListener { leave() }
             empty.setOnLongClickListener { empty.text = UiText.text(this, "No recent items") + "\n\n" + Recents.diag; true }
             pendingSteps.clear(); commitWanted = false
-            empty.visibility = View.VISIBLE; laidOut = true; if (animMode) revealNow(lastReveal); return
+            empty.visibility = View.VISIBLE; laidOut = true; if (animMode) revealNow(lastBg, lastCards); return
         }
         val showMem = Prefs.bool(this, Prefs.K_REC_MEM, false)
         if (showMem) memory.visibility = View.VISIBLE
@@ -267,7 +276,7 @@ class RecentsActivity : Activity() {
         val steps = ArrayList(pendingSteps); pendingSteps.clear()
         if (steps.isNotEmpty()) { selIdx = 0; for (d in steps) quickMove(d) }
         if (commitWanted) { commitWanted = false; main.post { quickOpen() } }
-        grid.afterLayout = { grid.post { scroll.scrollTo(if (rtl()) (grid.width - vw).coerceAtLeast(0) else 0, 0); laidOut = true; if (animMode) revealNow(lastReveal) else enter() } }
+        grid.afterLayout = { grid.post { scroll.scrollTo(if (rtl()) (grid.width - vw).coerceAtLeast(0) else 0, 0); laidOut = true; if (animMode) revealNow(lastBg, lastCards) else enter() } }
     }
 
     /**
@@ -278,9 +287,10 @@ class RecentsActivity : Activity() {
         if (cards.isEmpty()) return
         val dm = resources.displayMetrics
         val sw = dm.widthPixels.toFloat(); val sh = dm.heightPixels.toFloat()
-        val side = dp(64); val top = dp(64); val rowSp = dp(36); val pageSp = dp(44); val header = dp(56)
-        val gridW = (vw - 2 * side).coerceAtLeast(dp(200)); val gridH = (vh - top - reserveB).coerceAtLeast(dp(200))
-        val scale = minOf(gridW / sw, gridH / sh, 0.7f)
+        val phone = resources.configuration.smallestScreenWidthDp < 600
+        val side = dp(64); val top = dp(64); val rowSp = dp(36); val pageSp = if (phone) dp(24) else dp(44); val header = 0
+        val gridW = (vw - 2 * (if (phone) dp(36) else side)).coerceAtLeast(dp(200)); val gridH = (vh - top - reserveB).coerceAtLeast(dp(200))
+        val scale = minOf(gridW / sw, gridH / sh, if (phone) 0.78f else 0.7f)
         val fw = (sw * scale).toInt(); val fh = (sh * scale).toInt()
         val fx = (vw - fw) / 2; val fy = top + (gridH - fh) / 2
         fun put(c: TaskCard, x: Int, y: Int, w: Int, h: Int) {
@@ -288,6 +298,21 @@ class RecentsActivity : Activity() {
             grid.place(c, x, y - header, w, h + header)
         }
         put(cards[0], fx, fy, fw, fh)
+        if (phone) {
+            // a phone: every card the same size, one row, the focus card in the middle (like the stock phone overview)
+            var x = fx + fw + pageSp
+            for (i in 1 until cards.size) { put(cards[i], x, fy, fw, fh); x += fw + pageSp }
+            val btn1 = clearAll
+            var total1 = x
+            if (btn1 != null) {
+                btn1.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED)
+                grid.place(btn1, total1, fy + (fh - btn1.measuredHeight) / 2, btn1.measuredWidth, btn1.measuredHeight)
+                total1 += btn1.measuredWidth
+            }
+            grid.contentW = Math.max(total1 + (vw - fw) / 2, vw)
+            grid.requestLayout()
+            return
+        }
         val rowH = (gridH + top - rowSp) / 2
         val th = (rowH - top).coerceAtLeast(dp(80)); val tw = (th * sw / sh).toInt()
         var topEnd = fx + fw + pageSp; var botEnd = topEnd
@@ -360,12 +385,21 @@ class RecentsActivity : Activity() {
                 it.setOnClickListener { menu?.dismiss(); run() }
             }, LinearLayout.LayoutParams(-2, -2))
         }
-        box.addView(TextView(this).also {
-            it.text = t.label; it.setTextColor(Colors.text(this)); it.textSize = 15f; it.typeface = android.graphics.Typeface.DEFAULT_BOLD
-            it.setPadding(dp(20), dp(10), dp(28), dp(10)); it.maxWidth = dp(260); it.maxLines = 1; it.ellipsize = android.text.TextUtils.TruncateAt.END
-        }, LinearLayout.LayoutParams(-2, -2))
+        box.minimumWidth = dp(210)
+        box.addView(LinearLayout(this).also { row ->
+            row.orientation = LinearLayout.HORIZONTAL; row.gravity = Gravity.CENTER_VERTICAL
+            row.setPadding(dp(14), dp(6), dp(20), dp(8))
+            row.addView(ImageView(this).also { iv -> iv.setImageBitmap(iconBitmap(this, t.icon, dp(48))); iv.scaleType = ImageView.ScaleType.FIT_CENTER }, LinearLayout.LayoutParams(dp(32), dp(32)))
+            row.addView(TextView(this).also {
+                it.text = t.label; it.setTextColor(Colors.text(this)); it.textSize = 15f; it.typeface = android.graphics.Typeface.DEFAULT_BOLD
+                it.setPadding(dp(10), 0, 0, 0); it.maxWidth = dp(220); it.maxLines = 1; it.ellipsize = android.text.TextUtils.TruncateAt.END
+            }, LinearLayout.LayoutParams(-2, -2))
+        }, LinearLayout.LayoutParams(-1, -2))
         item(UiText.text(this, "App info")) { appInfo(t) }
-        item(UiText.text(this, "Close")) { cards.firstOrNull { it.task === t }?.let { dismiss(it) } }
+        if (freeform) item(UiText.text(this, "Freeform window")) {
+            Thread { SysTasks.setMode(t.id, 5) }.start()
+            main.postDelayed({ open(t) }, 250)
+        }
         if (com.android.desktoplauncher.SysUi.splitAvailable && cards.size > 1) item(UiText.text(this, "Split screen")) {
             splitFirst = t; splitHint.visibility = View.VISIBLE
             cards.forEach { if (it.task === t) it.animate().alpha(0.45f).start() }
@@ -374,15 +408,11 @@ class RecentsActivity : Activity() {
             Thread { SysTasks.pin(t.id) }.start()
             main.postDelayed({ leave() }, 150)
         }
-        if (freeform) item(UiText.text(this, "Freeform window")) {
-            Thread { SysTasks.setMode(t.id, 5) }.start()
-            main.postDelayed({ open(t) }, 250)
-        }
         val pw = PopupWindow(box, ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, true)
         pw.elevation = dp(8).toFloat()
         pw.setBackgroundDrawable(null)
         menu = pw
-        pw.showAsDropDown(anchor, 0, dp(4))
+        pw.showAsDropDown(anchor, 0, -anchor.height)   // opens over the pill, inside the card
     }
 
     private fun dismiss(c: TaskCard) {
@@ -445,7 +475,8 @@ class RecentsActivity : Activity() {
     private fun snapTargets(): IntArray {
         val max = Math.max(0, grid.width - vw)
         val l = ArrayList<Int>()
-        cards.forEachIndexed { i, c -> l.add((if (i == 0) c.left + c.width / 2 - vw / 2 else c.left - dp(64)).coerceIn(0, max)) }
+        val phone = resources.configuration.smallestScreenWidthDp < 600
+        cards.forEachIndexed { i, c -> l.add((if (i == 0 || phone) c.left + c.width / 2 - vw / 2 else c.left - dp(64)).coerceIn(0, max)) }
         l.add(0); l.add(max)
         return l.toIntArray()
     }
@@ -612,47 +643,51 @@ private class CloseButton(c: Context) : View(c) {
 
 /** A task: icon + name pill and a close button above, the task's picture below. Swipe up (or middle-click) removes it. */
 private class TaskCard(c: Context, val task: RTask, var cw: Int, var ch: Int, var headerH: Int,
-                       val onOpen: () -> Unit, val onClose: (TaskCard) -> Unit, val onMenu: (View) -> Unit) : LinearLayout(c) {
+                       val onOpen: () -> Unit, val onClose: (TaskCard) -> Unit, val onMenu: (View) -> Unit) : FrameLayout(c) {
     private val thumb = Thumb(c, task)
     private val header = FrameLayout(c)
+    private val close = CloseButton(c)
     private val title = TextView(c)
     private val slop = ViewConfiguration.get(c).scaledTouchSlop
     private var downX = 0f; private var downY = 0f; private var dragging = false
     private var vt: VelocityTracker? = null
 
     init {
-        orientation = VERTICAL
         clipChildren = false
         val pill = LinearLayout(c).also {
-            it.orientation = HORIZONTAL; it.gravity = Gravity.CENTER_VERTICAL
+            it.orientation = LinearLayout.HORIZONTAL; it.gravity = Gravity.CENTER_VERTICAL
             it.background = GradientDrawable().apply { cornerRadius = c.dp(22).toFloat(); setColor(Colors.surfaceHigh(c)) }
             it.setPadding(c.dp(6), c.dp(4), c.dp(14), c.dp(4))
-            it.setOnClickListener { onOpen() }
+            it.setOnClickListener { onMenu(it) }
             it.setOnLongClickListener { onMenu(it); true }
             it.setSecondaryClick { _, _ -> onMenu(it) }
         }
         // the icon opens the menu (name, App info ...) like the stock overview; the rest of the pill opens the app
-        val icon = ImageView(c).also { it.setImageBitmap(iconBitmap(c, task.icon, c.dp(48))); it.scaleType = ImageView.ScaleType.FIT_CENTER; it.setOnClickListener { _ -> onMenu(it) } }
-        pill.addView(icon, LayoutParams(c.dp(32), c.dp(32)))
+        val icon = ImageView(c).also { it.setImageBitmap(iconBitmap(c, task.icon, c.dp(48))); it.scaleType = ImageView.ScaleType.FIT_CENTER; it.setOnClickListener { _ -> onMenu(pill) } }
+        pill.addView(icon, LinearLayout.LayoutParams(c.dp(32), c.dp(32)))
         title.also {
             it.text = task.label; it.setTextColor(Colors.text(c)); it.textSize = 14f
             it.maxLines = 1; it.ellipsize = TextUtils.TruncateAt.END; it.setPadding(c.dp(8), 0, 0, 0)
             it.maxWidth = Math.max(cw - c.dp(110), c.dp(60))
         }
-        pill.addView(title, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+        pill.addView(title, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         header.addView(pill, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, c.dp(40), Gravity.START or Gravity.CENTER_VERTICAL))
-        val close = CloseButton(c)
         close.setOnClickListener { onClose(this) }
+        close.visibility = View.GONE                       // only while a mouse pointer is over the card
         header.addView(close, FrameLayout.LayoutParams(c.dp(36), c.dp(36), Gravity.END or Gravity.CENTER_VERTICAL))
-        addView(header, LayoutParams(cw, headerH))
-        addView(thumb, LayoutParams(cw, ch))
+        // the picture fills the card; the icon + name pill and the close button sit inside it, at the top
+        addView(thumb, FrameLayout.LayoutParams(cw, ch))
+        addView(header, FrameLayout.LayoutParams(cw, c.dp(48), Gravity.TOP).also { it.setMargins(c.dp(8), c.dp(8), c.dp(8), 0) })
         isClickable = true
         isFocusable = true
         // pointer over the card: outline it
         setOnHoverListener { _, ev ->
             when (ev.actionMasked) {
-                MotionEvent.ACTION_HOVER_ENTER, MotionEvent.ACTION_HOVER_MOVE -> thumb.setHover(true)
-                MotionEvent.ACTION_HOVER_EXIT -> thumb.setHover(false)
+                MotionEvent.ACTION_HOVER_ENTER, MotionEvent.ACTION_HOVER_MOVE -> { thumb.setHover(true); close.visibility = View.VISIBLE }
+                MotionEvent.ACTION_HOVER_EXIT -> {
+                    // the pointer moving onto the pill / close button also ends the card's hover: only hide when it really left the card
+                    if (!(ev.x >= 0f && ev.x <= width && ev.y >= 0f && ev.y <= height)) { thumb.setHover(false); close.visibility = View.GONE }
+                }
             }
             false
         }
@@ -661,7 +696,7 @@ private class TaskCard(c: Context, val task: RTask, var cw: Int, var ch: Int, va
     fun resize(w: Int, h: Int, hh: Int) {
         if (w == cw && h == ch && hh == headerH) return
         cw = w; ch = h; headerH = hh
-        (header.layoutParams as LayoutParams).also { it.width = w; it.height = hh }
+        (header.layoutParams as LayoutParams).also { it.width = w - context.dp(16); it.height = context.dp(48) }
         (thumb.layoutParams as LayoutParams).also { it.width = w; it.height = h }
         title.maxWidth = Math.max(w - context.dp(110), context.dp(60))
         requestLayout()
