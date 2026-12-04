@@ -1200,7 +1200,9 @@ class TaskbarView(private val ctx: Context, private val svc: TaskbarHost, privat
         val v = Math.max(inwardSpeed(), sampleSpeed())
         // the taskbar comes with a mostly upward drag, never while the finger slides along the handle
         if (!gShown && !gSide && d >= navPx() && d > Math.abs(ac) && v < fastPx()) { gShown = true; svc.expandBar() }
-        if (!gTried && (gOpen || d >= appPx() || (gSide && Math.abs(ac) >= ctx.dp(8)))) startAnim()
+        // the system animation starts as soon as the touch slop is passed (like the stock launcher): it needs a moment to hand over the app's surface, so
+        // starting it later (at the app threshold) made the app jump instead of following the finger
+        if (!gTried && (d >= gSlop || Math.abs(ac) >= gSlop)) startAnim()
         if (gAnim) com.android.quickstep.RecentsAnim.drag(ac, d)
         pauseStep(d)
     }
