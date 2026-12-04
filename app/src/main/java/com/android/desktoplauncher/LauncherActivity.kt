@@ -28,7 +28,9 @@ import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
 
-class LauncherActivity : Activity() {
+class LauncherActivity : com.android.quickstep.RecentsHost() {
+    override fun behindView(): android.view.View? = if (::root.isInitialized) root else null
+
     companion object {
         const val ACTION_TOGGLE_DRAWER = "com.android.launcher3.TOGGLE_DRAWER"
         const val ACTION_CATEGORIES = "com.android.launcher3.CATEGORIES"
@@ -98,6 +100,7 @@ class LauncherActivity : Activity() {
         }
         Bus.add(busListener)
         live = java.lang.ref.WeakReference(this)
+        if (intent?.getBooleanExtra(EXTRA_RECENTS, false) == true) openPanel()   // started by the Overview (no Home screen was alive)
     }
 
     override fun onDestroy() {
@@ -210,6 +213,8 @@ class LauncherActivity : Activity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        if (intent.getBooleanExtra(EXTRA_RECENTS, false)) { openPanel(); return }
+        if (recentsOpen()) closePanel()
         if (intent.action == ACTION_TOGGLE_DRAWER) toggleDrawer()
         else if (intent.action == ACTION_CATEGORIES) { closeWidgetSheet(); closeDrawer(); TaskbarCore.instance?.closeDrawer(); openCats() }
         else { closeWidgetSheet(); closeDrawer(); closeCats(); TaskbarCore.instance?.closeDrawer(); desktop.clearSelection(); desktop.closeFolder(); desktop.goHome() }
@@ -217,13 +222,14 @@ class LauncherActivity : Activity() {
 
     override fun onConfigurationChanged(c: Configuration) {
         super.onConfigurationChanged(c)
+        if (recentsOpen()) closePanel()
         closeDrawer()
         applyMode()
         Bus.fire()
     }
 
     @Deprecated("Deprecated in Java")
-    override fun onBackPressed() { if (catMenu != null) { if (catMenu?.back() != true) closeCats() } else if (sheet != null) closeWidgetSheet() else if (drawer != null) closeDrawer() else desktop.closeFolder() }
+    override fun onBackPressed() { if (recentsOpen()) leave() else if (catMenu != null) { if (catMenu?.back() != true) closeCats() } else if (sheet != null) closeWidgetSheet() else if (drawer != null) closeDrawer() else desktop.closeFolder() }
 
     /** The desktop (and the page button) are blurred while the drawer, the screens page or the widget sheet is open. */
     /** Page button above the dock, blurred while a folder is open. */
@@ -448,12 +454,14 @@ class LauncherActivity : Activity() {
     }
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (recentsOpen()) return super.dispatchTouchEvent(ev)
         trackUpSwipe(ev)
         if (::swipe.isInitialized) swipe.onTouchEvent(ev)
         return super.dispatchTouchEvent(ev)
     }
 
     override fun dispatchKeyEvent(e: KeyEvent): Boolean {
+        if (recentsOpen()) return super.dispatchKeyEvent(e)
         // Windows key / Meta opens the drawer.
         if (e.keyCode == KeyEvent.KEYCODE_META_LEFT || e.keyCode == KeyEvent.KEYCODE_META_RIGHT) {
             if (e.action == KeyEvent.ACTION_UP) toggleDrawer()
