@@ -1108,7 +1108,46 @@ class TaskbarView(private val ctx: Context, private val svc: TaskbarHost, privat
         vt.computeCurrentVelocity(1000)
         return when (side) { 1 -> vt.xVelocity; 2 -> -vt.xVelocity; else -> -vt.yVelocity }
     }
-    private fun fastPx() = ctx.dp(250).toFloat()   // a swipe (any quick movement) = Home; Recents needs the finger held still at 100 dp
+    private fun fastPx() = ctx.dp(500).toFloat()   // the stock launcher's fling speed (0.5 dp/ms): a quick swipe = Home
+
+    // ---- the stock launcher's (Trebuchet / Quickstep) thresholds. With "dynamic taskbar thresholds" they scale with the screen: 1/80 of the short side times
+    // 4.5 (taskbar comes), 10 (app starts to move), 18 (Overview / Home may be chosen), 30 (the app has caught up with the finger).
+    private var gOpen = false        // the taskbar was already showing when the finger went down: the app follows at once, no thresholds
+    private fun unit(): Float { val dm = ctx.resources.displayMetrics; return Math.min(dm.widthPixels, dm.heightPixels) / 80f }
+    private fun navPx() = unit() * 4.5f
+    private fun appPx() = if (gOpen) 0f else unit() * 10f
+    private fun catchPx() = if (gOpen) 0f else unit() * 30f
+    private fun ovPx() = if (gOpen) 0f else unit() * 18f
+    /** The finger must be at least this far up before a pause means Overview and a slow release means Home (36 dp, or the Overview threshold). */
+    private fun pauseMinPx() = Math.max(ctx.dp(36).toFloat(), ovPx())
+
+    // ---- motion pause (the stock MotionPauseDetector): the finger slows down / stops = Overview, even before it lifts
+    private var gPaused = false; private var gHasPaused = false; private var gPrevV = 0f
+    private val forcePause = Runnable { if (gActive && !gSide) setPaused(true) }
+    private fun setPaused(p: Boolean) {
+        if (gPaused == p) return
+        gPaused = p
+        if (p) { gHasPaused = true; performHapticFeedback(android.view.HapticFeedbackConstants.GESTURE_START) }
+        if (gAnim) com.android.quickstep.RecentsAnim.setPaused(p)
+    }
+    private fun pauseStep(d: Float) {
+        if (gSide || d < pauseMinPx()) { removeCallbacks(forcePause); setPaused(false); gPrevV = 0f; return }
+        val v = inwardSpeed()
+        val px = ctx.dp(1).toFloat()
+        val s = Math.abs(v) / 1000f; val ps = Math.abs(gPrevV) / 1000f      // px per ms
+        val verySlow = 0.0285f * px; val somewhat = 0.285f * px; val fast = 1.4f * px
+        val paused = if (gPaused) (s < fast || ps < fast)
+            else if ((v < 0) != (gPrevV < 0)) false
+            else {
+                var p = s < verySlow && ps < verySlow
+                if (!p && !gHasPaused) p = s < ps * 0.6f && s < somewhat     // the first pause: a quick slow-down counts too
+                p
+            }
+        gPrevV = v
+        setPaused(paused)
+        removeCallbacks(forcePause); postDelayed(forcePause, 300)       // no more movement for 300 ms = a pause
+    }
+    private fun pauseReset() { removeCallbacks(forcePause); gPaused = false; gHasPaused = false; gPrevV = 0f }
 
     // what the finger did lately: to tell a swipe from "pulled up and held"
     private val sT = LongArray(8); private val sD = FloatArray(8); private var sN = 0
@@ -1150,6 +1189,7 @@ class TaskbarView(private val ctx: Context, private val svc: TaskbarHost, privat
     private fun startAnim() {
         gTried = true
         if (side != 0 || gMouse || com.android.quickstep.RecentsActivity.isShown()) return
+        com.android.quickstep.RecentsAnim.setThresholds(appPx(), catchPx(), unit() * 18f)
         gAnim = com.android.quickstep.RecentsAnim.begin(ctx, false, svc.focused)
     }
 
@@ -1159,11 +1199,10 @@ class TaskbarView(private val ctx: Context, private val svc: TaskbarHost, privat
         val ac = across(ev.rawX, ev.rawY)
         val v = Math.max(inwardSpeed(), sampleSpeed())
         // the taskbar comes with a mostly upward drag, never while the finger slides along the handle
-        if (!gShown && !gSide && d >= ctx.dp(24) && d > Math.abs(ac) && v < fastPx()) { gShown = true; svc.expandBar() }
-        if (!gTried && (d >= ctx.dp(50) || (gSide && Math.abs(ac) >= ctx.dp(8)))) startAnim()
+        if (!gShown && !gSide && d >= navPx() && d > Math.abs(ac) && v < fastPx()) { gShown = true; svc.expandBar() }
+        if (!gTried && (gOpen || d >= appPx() || (gSide && Math.abs(ac) >= ctx.dp(8)))) startAnim()
         if (gAnim) com.android.quickstep.RecentsAnim.drag(ac, d)
-        // one vibration at 100 dp: letting go now (finger still) opens Recents; a swipe still goes Home
-        if (!gVib && d >= ctx.dp(100) && !gSide) { gVib = true; performHapticFeedback(android.view.HapticFeedbackConstants.GESTURE_START) }
+        pauseStep(d)
     }
 
     /** How far the finger went towards the inside of the screen (up for a bottom bar, left / right for a side bar). */
@@ -1173,19 +1212,33 @@ class TaskbarView(private val ctx: Context, private val svc: TaskbarHost, privat
     /** Decides what the touch is: up (the bar) or, on the handle, sideways. Returns true when it just became a gesture. */
     private fun classify(ev: android.view.MotionEvent): Boolean {
         val d = inward(ev.rawX, ev.rawY); val o = Math.abs(across(ev.rawX, ev.rawY))
-        if (d > gSlop * 2 && d > o * 1.5f) { gActive = true; return true }
-        if (side == 0 && gZone && o > gSlop * 2 && o > Math.abs(d) * 1.5f) { gActive = true; gSide = true; return true }
+        // decided at the touch slop itself: the bar's app strip (a HorizontalScrollView) takes the touch for itself from there on and would
+        // block a gesture that is only recognised later. Up wins when the movement is more up than sideways.
+        if (d > gSlop && d > o * 1.2f) { gActive = true; return true }
+        if (side == 0 && gZone && o > gSlop && o > Math.abs(d) * 1.2f) { gActive = true; gSide = true; return true }
         return false
     }
 
-    private fun zoneOf(ev: android.view.MotionEvent) =
-        collapsed || ev.rawY >= ctx.resources.displayMetrics.heightPixels - ctx.dp(24)
+    /**
+     * Where a sideways drag means "other app": the handle (the bottom 24 dp). With the taskbar always visible (auto-hide off) its whole height
+     * counts, as long as the app strip has nothing to scroll.
+     */
+    private fun zoneOf(ev: android.view.MotionEvent): Boolean {
+        val h = ctx.resources.displayMetrics.heightPixels
+        if (collapsed || ev.rawY >= h - ctx.dp(24)) return true
+        val canScroll = scroll.canScrollHorizontally(1) || scroll.canScrollHorizontally(-1)
+        return !canScroll && ev.rawY >= h - ctx.dp(Prefs.tbDp(ctx)) - ctx.dp(8)
+    }
 
     override fun onInterceptTouchEvent(ev: android.view.MotionEvent): Boolean {
         if (!showNav || !NavMode.gesture(ctx)) return false
         when (ev.actionMasked) {
             android.view.MotionEvent.ACTION_DOWN -> {
+                // the touch began on a button of the bar: onTouchEvent never sees this DOWN, so everything is reset here too
                 gx = ev.rawX; gy = ev.rawY; gActive = false; gSide = false; gZone = zoneOf(ev); sampleReset(ev)
+                gFired = false; gShown = false; gAnim = false; gTried = false; gVib = false
+                gOpen = !collapsed; pauseReset()
+                gMouse = ev.getToolType(0) == android.view.MotionEvent.TOOL_TYPE_MOUSE
                 gVt?.recycle(); gVt = android.view.VelocityTracker.obtain().also { it.addMovement(ev) }
             }
             android.view.MotionEvent.ACTION_MOVE -> {
@@ -1203,6 +1256,7 @@ class TaskbarView(private val ctx: Context, private val svc: TaskbarHost, privat
             android.view.MotionEvent.ACTION_DOWN -> {
                 gx = ev.rawX; gy = ev.rawY; gActive = false; gFired = false; gShown = false; gAnim = false; gSide = false
                 gTried = false; gVib = false; gZone = zoneOf(ev); sampleReset(ev)
+                gOpen = !collapsed; pauseReset()
                 gMouse = ev.getToolType(0) == android.view.MotionEvent.TOOL_TYPE_MOUSE
                 if (collapsed) widen(true)
                 gVt?.recycle(); gVt = android.view.VelocityTracker.obtain().also { it.addMovement(ev) }
@@ -1231,22 +1285,24 @@ class TaskbarView(private val ctx: Context, private val svc: TaskbarHost, privat
             val vx = vt?.xVelocity ?: 0f
             sample(ev)
             val speed = Math.max(when (side) { 1 -> vt?.xVelocity ?: 0f; 2 -> -(vt?.xVelocity ?: 0f); else -> -(vt?.yVelocity ?: 0f) }, sampleSpeed())
-            val held = ev.eventTime - gMoveAt >= 250     // the finger stood still before it lifted
+            val paused = gPaused                          // the finger had paused (slowed down / stopped) above the threshold
             vt?.recycle()
             val dist = inward(ev.rawX, ev.rawY)
             val fired = gFired; val shown = gShown
             val anim = gAnim && com.android.quickstep.RecentsAnim.active
             val sideG = gSide
             gFired = false; gShown = false; gAnim = false; gSide = false; gTried = false; gVib = false
+            val minSwipe = dist >= pauseMinPx()
+            pauseReset()
             if (anim) {
+                // the stock launcher's way (AbsSwipeUpHandler.calculateEndTarget)
                 when {
                     !up -> com.android.quickstep.RecentsAnim.release(vx, false, true)
-                    // pulled up to 100 dp and held still = Recents
-                    held && dist >= ctx.dp(100) -> com.android.quickstep.RecentsAnim.release(vx, true, false)
-                    // a quick swipe up = Home
-                    speed >= fastPx() && dist >= ctx.dp(30) -> com.android.quickstep.RecentsAnim.goHome()
-                    // let go at 100 dp or more = Recents; below that the app comes back (or the neighbour app, if pulled sideways far enough)
-                    else -> com.android.quickstep.RecentsAnim.release(vx, dist >= ctx.dp(100), false)
+                    sideG || Math.abs(ac) > ctx.dp(56) -> com.android.quickstep.RecentsAnim.release(vx, false, false)   // the neighbour app, or back
+                    paused -> com.android.quickstep.RecentsAnim.release(vx, true, false)                               // the finger paused = Overview
+                    speed >= fastPx() && dist >= gSlop -> com.android.quickstep.RecentsAnim.goHome()                 // a fling up = Home
+                    minSwipe -> com.android.quickstep.RecentsAnim.goHome()                                           // slow, far enough = Home
+                    else -> com.android.quickstep.RecentsAnim.release(vx, false, false)                              // not far enough: back to the app
                 }
             } else if (sideG) {
                 // no animation available: jump to the neighbour app as before
@@ -1257,16 +1313,15 @@ class TaskbarView(private val ctx: Context, private val svc: TaskbarHost, privat
             } else if (was && up && !fired) {
                 performHapticFeedback(android.view.HapticFeedbackConstants.GESTURE_END)
                 when {
-                    // pulled up to 100 dp and held still = Recents
-                    held && dist >= ctx.dp(100) -> svc.global(GlobalAct.RECENTS)
+                    paused -> svc.global(GlobalAct.RECENTS)
                     // a quick swipe up = Home (also when the taskbar had just come up)
-                    speed >= fastPx() && dist >= ctx.dp(30) -> svc.global(GlobalAct.HOME)
-                    // ended far up, still moving slowly = Recents
-                    dist >= ctx.dp(100) -> svc.global(GlobalAct.RECENTS)
+                    speed >= fastPx() && dist >= gSlop -> svc.global(GlobalAct.HOME)
+                    // slow but far enough = Home
+                    minSwipe -> svc.global(GlobalAct.HOME)
                     // a short drag: the taskbar (already up if the drag showed it)
                     collapsed && dist >= ctx.dp(8) && !shown -> svc.expandBar()
                     // taskbar already showing: a drag on it works like a flick
-                    !collapsed && !shown && dist >= ctx.dp(24) -> svc.global(GlobalAct.HOME)
+                    !collapsed && !shown && dist >= navPx() -> svc.global(GlobalAct.HOME)
                 }
             }
         }
