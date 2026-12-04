@@ -114,10 +114,10 @@ object RecentsAnim {
             val runner = Proxy.newProxyInstance(runnerType.classLoader, arrayOf(runnerType)) { _, method, _ ->
                 when (method.name) { "asBinder" -> binder; "toString" -> "RecentsAnimRunner"; "hashCode" -> 7; "equals" -> false; else -> null }
             }
-            val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_DEFAULT)
-                .setComponent(ComponentName(app, "com.android.quickstep.RecentsActivity")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            val intent = RecentsHost.homeIntent(app, true)   // the Home screen is the Overview: the system brings it up behind the app
             val second: Any? = if (m.parameterTypes[1] == java.lang.Long.TYPE) SystemClock.uptimeMillis() else null
             active = true
+            RecentsHost.prepare()
             m.invoke(atm, intent, second, runner)
             main.postDelayed(watchdog, 900)
             true
@@ -422,6 +422,7 @@ object RecentsAnim {
     fun goHome() {
         decision = 3; aborted = true; abortedAt = SystemClock.uptimeMillis()
         peekAnim?.cancel(); animator?.cancel()
+        RecentsActivity.blank()
         // whatever the system does: shortly after, the Recents screen must be gone and Home must show
         main.postDelayed({ if (RecentsActivity.isShown() && skipRecents()) { RecentsActivity.revealDone(); RecentsActivity.hide(); startHome() } }, 1200)
         if (ready) homeNow()
@@ -431,6 +432,7 @@ object RecentsAnim {
     private fun homeNow() {
         olderV?.visibility = android.view.View.INVISIBLE; newerV?.visibility = android.view.View.INVISIBLE
         fun end() {
+            RecentsActivity.blank()
             finishSystem(true)
             RecentsActivity.revealDone(); RecentsActivity.hide()
             startHome()
