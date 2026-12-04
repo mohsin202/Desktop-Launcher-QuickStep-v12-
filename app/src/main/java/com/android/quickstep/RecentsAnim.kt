@@ -133,6 +133,7 @@ object RecentsAnim {
         animator?.cancel(); animator = null; peekAnim?.cancel(); peekAnim = null
         controller = null; leash = null; taskId = -1; ready = false
         wantDx = 0f; wantDy = 0f; decision = 0; autoOpen = false; lifted = false
+        pauseAnim?.cancel(); pauseAnim = null; pauseF = 0f
         curX = 0f; curY = 0f; curS = 1f; curR = 0f; curTint = 0f; curD = 0f; curUp = 0f
         homeMode = false; peekF = 0f; aborted = false
         nbOlder = null; nbNewer = null; olderPic = null; newerPic = null
@@ -147,7 +148,7 @@ object RecentsAnim {
         failed()
         finishSystem(false)
         active = false
-        val quiet = wantNeighbours && !autoOpen && wantDy < 100f * dens
+        val quiet = wantNeighbours && !autoOpen && wantDy < tintLen()
         main.post {
             removeStrip()
             if (quiet) { RecentsActivity.revealDone(); RecentsActivity.hide() }
@@ -330,18 +331,40 @@ object RecentsAnim {
      */
     fun drag(dx: Float, dy: Float) {
         wantDx = dx; wantDy = dy
-        if (!lifted && dy >= 50f * dens) lifted = true
         if (ready && active && decision == 0) applyAll()
+    }
+
+    // the stock launcher's transient-taskbar thresholds (px): the app stays until [appPx], then catches up with the finger by [catchPx]
+    private var appPx = 0f; private var catchPx = 0f; private var tintPx = 0f
+    fun setThresholds(app: Float, catch: Float, tint: Float) { appPx = app; catchPx = catch; tintPx = tint }
+    private fun mapUp(dy: Float): Float {
+        if (appPx <= 0f) return Math.max(0f, dy)
+        if (dy < appPx) return 0f
+        if (dy < catchPx) { val t = (dy - appPx) / (catchPx - appPx); return catchPx * (Math.cos((t + 1.0) * Math.PI) / 2.0 + 0.5).toFloat() }   // ACCELERATE_DECELERATE
+        return dy
+    }
+    private fun tintLen() = if (tintPx > 0f) tintPx else 100f * dens
+
+    // the finger paused above the threshold: the Overview is armed (the screen's colour is solid), moving on again takes it back
+    private var pauseF = 0f
+    private var pauseAnim: ValueAnimator? = null
+    fun setPaused(p: Boolean) {
+        pauseAnim?.cancel()
+        pauseAnim = ValueAnimator.ofFloat(pauseF, if (p) 1f else 0f).also { a ->
+            a.duration = 160
+            a.addUpdateListener { pauseF = it.animatedValue as Float; if (ready && active && decision == 0) applyAll() }
+            a.start()
+        }
     }
 
     private fun applyAll() {
         val w = base.width().toFloat()
         val hasSide = if (wantDx > 0) nbOlder != null else (nbNewer != null && !homeMode)
         val d = if (hasSide || wantDx == 0f) wantDx else wantDx * 0.25f      // nothing on that side: the app only gives a little
-        val up = if (lifted && !homeMode) Math.max(0f, wantDy) else 0f
-        val tint = if (lifted || homeMode) (wantDy / (100f * dens)).coerceIn(0f, 1f) else 0f
+        val up = if (!homeMode) mapUp(wantDy) else 0f
+        val tint = Math.max(pauseF, ((if (homeMode) wantDy else up) / tintLen()).coerceIn(0f, 1f))
         if (homeMode) {
-            val want = nbOlder != null && wantDy >= 100f * dens
+            val want = nbOlder != null && (wantDy >= tintLen() || pauseF > 0.5f)
             peekTo(if (want) 1f else 0f)
         }
         placeAt(d, up, hasSide, tint)
@@ -536,7 +559,7 @@ object RecentsAnim {
         val sign = if (d0 > 0) 1f else -1f
         val task = if (d0 > 0) nbOlder else if (!homeMode) nbNewer else null
         val fast = Math.abs(vx) > 700f * dens && (vx > 0) == (d0 > 0)
-        val commit = !cancelled && task != null && strip != null && (Math.abs(d0) > w * 0.35f || fast) && curUp < 100f * dens
+        val commit = !cancelled && task != null && strip != null && (Math.abs(d0) > w * 0.35f || fast) && curUp < tintLen()
         decision = if (commit) 1 else 2
         val gap = w * 0.03f
         val peek0 = peekF
