@@ -484,6 +484,7 @@ object Launch {
         line("Brightness sampling", TaskbarCore.instance?.sampleInfo() ?: "taskbar not running")
         line("Taskbar window", TaskbarCore.instance?.let { if (it.navMode) "navigation bar (space reserved)" else "overlay (fallback)" } ?: "not running")
         line("SystemUI connected (Quickstep)", SysUi.connected)
+        line("Gesture log (app follows the finger)", com.android.quickstep.RecentsAnim.traceText())
         // why (not) connected: which package the ROM wants, whether SystemUI can find our service there, whether it bound us
         val romRec = try {
             val r = android.content.res.Resources.getSystem()

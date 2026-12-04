@@ -1188,7 +1188,10 @@ class TaskbarView(private val ctx: Context, private val svc: TaskbarHost, privat
 
     private fun startAnim() {
         gTried = true
-        if (side != 0 || gMouse || com.android.quickstep.RecentsActivity.isShown()) return
+        com.android.quickstep.RecentsHost.cleanStale()
+        if (side != 0 || gMouse || com.android.quickstep.RecentsActivity.isShown()) {
+            com.android.quickstep.RecentsAnim.t("no animation: side=$side mouse=$gMouse shown=${com.android.quickstep.RecentsActivity.isShown()}"); return
+        }
         com.android.quickstep.RecentsAnim.setThresholds(appPx(), catchPx(), unit() * 18f)
         gAnim = com.android.quickstep.RecentsAnim.begin(ctx, false, svc.focused)
     }
