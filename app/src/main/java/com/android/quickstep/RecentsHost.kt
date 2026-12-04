@@ -86,6 +86,8 @@ open class RecentsHost : Activity() {
         fun revealDone() { current?.revealEnd() }
         /** Home was chosen: this screen must not show at all, not even for the moment the system keeps it on top. */
         fun blank() { current?.closePanel() }
+        /** A panel that was prepared for an animation that never came (or never ended) must not stay: it would block every later gesture. */
+        fun cleanStale() { val h = current ?: return; if (!RecentsAnim.active && !h.resumedNow) h.closePanel() }
         fun freshPicture(taskId: Int, b: Bitmap) { current?.cards?.firstOrNull { it.task.id == taskId }?.setPicture(b) }
         /** The Recents button / key: with the system animation (the app rises into its card) when available, the plain screen otherwise. */
         fun toggle(c: Context) { if (current != null) hide() else if (!RecentsAnim.begin(c, true)) show(c) }
@@ -109,6 +111,7 @@ open class RecentsHost : Activity() {
     protected open fun behindView(): View? = null
     private var opening = false
     fun recentsOpen() = current === this
+    @Volatile private var resumedNow = false
     private lateinit var scroll: HScroll
     private lateinit var rootV: FrameLayout
     private var bgFill: android.graphics.drawable.ColorDrawable? = null
@@ -184,7 +187,8 @@ open class RecentsHost : Activity() {
         tasks = Recents.load(this)
         addContentView(root, ViewGroup.LayoutParams(-1, -1))
         paintSystemBars(blurred)
-        if (animMode) revealNow(0f, 0f) else behindView()?.visibility = View.INVISIBLE
+        if (animMode) { behindView()?.let { it.visibility = View.VISIBLE; it.alpha = if (resumedNow) 1f else 0f }; revealNow(0f, 0f) }
+        else behindView()?.visibility = View.INVISIBLE
         com.android.desktoplauncher.TaskbarCore.instance?.recentsVisible(true)
     }
 
@@ -248,7 +252,8 @@ open class RecentsHost : Activity() {
         rootV.background?.alpha = (b * 255).toInt()
         scroll.alpha = a; empty.alpha = a; emptyIcon.alpha = a; memory.alpha = a
         cards.firstOrNull()?.thumbVisible(false)
-        behindView()?.let { it.visibility = if (b >= 1f) View.INVISIBLE else View.VISIBLE; it.alpha = 1f - b }
+        // from an app the wallpaper shows behind it (not the desktop's icons); at Home the desktop fades out with the tint
+        behindView()?.let { it.alpha = if (RecentsAnim.homeModeNow) 1f - b else 0f; it.visibility = if (it.alpha <= 0f) View.INVISIBLE else View.VISIBLE }
     }
 
     private fun revealEnd() {
@@ -576,7 +581,8 @@ open class RecentsHost : Activity() {
         if (current === this && !RecentsAnim.active) closePanel()
         super.onStop()
     }
-    override fun onResume() { super.onResume(); if (current === this) com.android.desktoplauncher.TaskbarCore.instance?.recentsVisible(true) }
+    override fun onPause() { resumedNow = false; super.onPause() }
+    override fun onResume() { super.onResume(); resumedNow = true; if (current === this) com.android.desktoplauncher.TaskbarCore.instance?.recentsVisible(true) }
     override fun onDestroy() {
         closePanel()
         if (host?.get() === this) host = null

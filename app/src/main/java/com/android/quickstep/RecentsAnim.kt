@@ -41,6 +41,14 @@ object RecentsAnim {
 
     @Volatile var disabled = false
     private var failures = 0
+    private var disabledAt = 0L
+    @Volatile private var homeModeVal = false
+    val homeModeNow: Boolean get() = homeModeVal
+
+    private val trace = java.util.ArrayDeque<String>()
+    /** What happened in the last gestures (shown in the diagnostics): the first thing to look at when the app does not follow the finger. */
+    fun t(s: String) { synchronized(trace) { trace.addLast(String.format("%tT.%<tL ", System.currentTimeMillis()) + s); while (trace.size > 14) trace.removeFirst() } }
+    fun traceText(): String = synchronized(trace) { if (trace.isEmpty()) "nothing yet" else trace.joinToString("\n") }
 
     /** A recents animation is running (started, not yet finished). The Recents screen then lets this object reveal it. */
     @Volatile var active = false; private set
@@ -85,7 +93,7 @@ object RecentsAnim {
     private var sideRadius = 0f
 
     fun available(c: Context): Boolean =
-        !disabled && android.os.Build.VERSION.SDK_INT >= 31 && com.android.desktoplauncher.Prefs.bool(c, com.android.desktoplauncher.Prefs.K_REAL_RECENTS, true)
+        (!disabled || (SystemClock.uptimeMillis() - disabledAt > 30000).also { if (it) { disabled = false; failures = 0 } }) && android.os.Build.VERSION.SDK_INT >= 31 && com.android.desktoplauncher.Prefs.bool(c, com.android.desktoplauncher.Prefs.K_REAL_RECENTS, true)
 
     // ------------------------------------------------------------------ starting
 
@@ -95,8 +103,9 @@ object RecentsAnim {
      */
     @Synchronized
     fun begin(c: Context, auto: Boolean, focusedPkg: String? = null): Boolean {
-        if (active || RecentsActivity.isShown()) return false
-        if (!available(c)) return false
+        RecentsHost.cleanStale()
+        if (active || RecentsActivity.isShown()) { t("begin refused: active=$active shown=${RecentsActivity.isShown()}"); return false }
+        if (!available(c)) { t("begin refused: not available (disabled=$disabled)"); return false }
         app = c.applicationContext
         dens = app.resources.displayMetrics.density
         reset()
@@ -119,11 +128,13 @@ object RecentsAnim {
             active = true
             RecentsHost.prepare()
             m.invoke(atm, intent, second, runner)
+            t("begin: started")
             main.postDelayed(watchdog, 900)
             true
         } catch (t: Throwable) {
             Log.w(TAG, "recents animation not started: " + (t.cause ?: t))
-            active = false; failed(); false
+            t("begin failed: " + (t.cause ?: t))
+            active = false; failed(); RecentsHost.blank(); false
         }
     }
 
@@ -135,15 +146,16 @@ object RecentsAnim {
         wantDx = 0f; wantDy = 0f; decision = 0; autoOpen = false; lifted = false
         pauseAnim?.cancel(); pauseAnim = null; pauseF = 0f
         curX = 0f; curY = 0f; curS = 1f; curR = 0f; curTint = 0f; curD = 0f; curUp = 0f
-        homeMode = false; peekF = 0f; aborted = false
+        homeMode = false; homeModeVal = false; peekF = 0f; aborted = false
         nbOlder = null; nbNewer = null; olderPic = null; newerPic = null
         removeStrip()
     }
 
-    private fun failed() { failures++; if (failures >= 2) { disabled = true; Log.w(TAG, "recents animation switched off") } }
+    private fun failed() { failures++; if (failures >= 3) { disabled = true; disabledAt = SystemClock.uptimeMillis(); t("switched off for 30 s"); Log.w(TAG, "recents animation switched off") } }
 
     /** Anything went wrong: leave the system animation. A gesture that was only sideways just goes on without it; the rest shows the plain Recents screen. */
     private fun giveUp() {
+        t("give up (aborted=$aborted ready=$ready)")
         if (aborted) { finishSystem(true); active = false; main.post { removeStrip(); RecentsActivity.revealDone(); RecentsActivity.hide(); startHome() }; return }
         failed()
         finishSystem(false)
@@ -152,7 +164,7 @@ object RecentsAnim {
         main.post {
             removeStrip()
             if (quiet) { RecentsActivity.revealDone(); RecentsActivity.hide() }
-            else if (!RecentsActivity.isShown()) RecentsActivity.show(app) else RecentsActivity.revealDone()
+            else { RecentsHost.blank(); RecentsActivity.show(app) }
         }
     }
 
@@ -195,6 +207,7 @@ object RecentsAnim {
                 return
             }
             if (apps.isEmpty()) {
+                t("onStart: no app (Home screen)")
                 // nothing to lift (the Home screen is under us). The button: Recents simply stays. A finger: we keep the system waiting and show the newest app as a page.
                 if (autoOpen) {
                     synchronized(this) { controller = ctl; ready = true }
@@ -203,7 +216,7 @@ object RecentsAnim {
                     return
                 }
                 synchronized(this) {
-                    controller = ctl; homeMode = true
+                    controller = ctl; homeMode = true; homeModeVal = true
                     base = Rect(0, 0, dm.widthPixels, dm.heightPixels)
                     ready = true
                 }
@@ -212,6 +225,7 @@ object RecentsAnim {
                 main.post { afterReady() }
                 return
             }
+            t("onStart: ${apps.size} app(s)")
             val cls = apps.first().javaClass
             val t = apps.firstOrNull { (cls.getField("mode").get(it) as Int) == 1 } ?: apps[0]
             val lf = cls.getField("leash").get(t) as SurfaceControl
@@ -413,9 +427,24 @@ object RecentsAnim {
         RecentsActivity.reveal(tint, 0f)
     }
 
+    private var pend: FloatArray? = null
+    private var frameCb = false
+    private val frame = android.view.Choreographer.FrameCallback { frameCb = false; flush() }
+
+    /** Like the stock launcher the surface is moved once per screen frame (the latest wanted place), not once per touch event. */
     private fun set(x: Float, y: Float, s: Float, radius: Float) {
-        val l = leash ?: return
+        if (leash == null) return
         curX = x; curY = y; curS = s; curR = radius
+        pend = floatArrayOf(x, y, s, radius)
+        if (Looper.myLooper() == null) { flush(); return }
+        if (!frameCb) { frameCb = true; android.view.Choreographer.getInstance().postFrameCallback(frame) }
+    }
+
+    private fun flush() {
+        val l = leash ?: return
+        val p = pend ?: return
+        pend = null
+        val x = p[0]; val y = p[1]; val s = p[2]; val radius = p[3]
         try {
             val tx = SurfaceControl.Transaction()
             tx.setPosition(l, x, y).setScale(l, s, s)
@@ -596,6 +625,7 @@ object RecentsAnim {
     }
 
     private fun finishCtl(ctl: Any, toRecents: Boolean) {
+        flush()
         try {
             val m2 = ctl.javaClass.methods.firstOrNull { it.name == "finish" && it.parameterTypes.size == 2 }
             if (m2 != null) m2.invoke(ctl, toRecents, false)
