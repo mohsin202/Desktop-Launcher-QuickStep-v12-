@@ -1236,7 +1236,7 @@ class TaskbarView(private val ctx: Context, private val svc: TaskbarHost, privat
     }
 
     override fun onInterceptTouchEvent(ev: android.view.MotionEvent): Boolean {
-        if (!showNav || !NavMode.gesture(ctx)) return false
+        if (!showNav || !NavMode.gesture(ctx) || SwipeUp.running) return false
         when (ev.actionMasked) {
             android.view.MotionEvent.ACTION_DOWN -> {
                 // the touch began on a button of the bar: onTouchEvent never sees this DOWN, so everything is reset here too
@@ -1256,7 +1256,7 @@ class TaskbarView(private val ctx: Context, private val svc: TaskbarHost, privat
     }
 
     override fun onTouchEvent(ev: android.view.MotionEvent): Boolean {
-        if (!showNav || !NavMode.gesture(ctx)) return super.onTouchEvent(ev)
+        if (!showNav || !NavMode.gesture(ctx) || SwipeUp.running) return super.onTouchEvent(ev)
         when (ev.actionMasked) {
             android.view.MotionEvent.ACTION_DOWN -> {
                 gx = ev.rawX; gy = ev.rawY; gActive = false; gFired = false; gShown = false; gAnim = false; gSide = false

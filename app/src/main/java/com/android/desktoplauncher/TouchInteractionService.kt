@@ -128,6 +128,7 @@ class TouchInteractionService : Service() {
             SysUi.splitBinder = params?.getBinder("extra_shell_split_screen")
             Log.i(TAG, "SystemUI connected, proxy=${b != null}, keys=${params?.keySet()}")
             // tell SystemUI the taskbar is the navigation bar (it then draws none of its own and keeps the back gesture)
+            mainH.post { SwipeUp.start(applicationContext) }
             mainH.post { (TaskbarCore.instance ?: TaskbarCore.ensure(applicationContext))?.onSysUiConnected() }
         }
         override fun onActiveNavBarRegionChanges(activeRegion: Region?) { SysUi.setRegion(activeRegion) }
@@ -199,6 +200,7 @@ class TouchInteractionService : Service() {
 
     override fun onUnbind(intent: Intent?): Boolean {
         SysUi.set(null)
+        SwipeUp.stop()
         return false
     }
 
