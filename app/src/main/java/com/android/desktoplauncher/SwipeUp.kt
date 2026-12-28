@@ -93,64 +93,38 @@ object SwipeUp {
         return y >= dm.heightPixels - 32 * dm.density     // no region from SystemUI yet: the bottom strip
     }
 
+    private var pilfered = false
+
+    /**
+     * Like the stock launcher: the touch is only taken when SystemUI says gestures are allowed (the navigation bar is visible, the notification
+     * shade is closed, the phone is unlocked). With the bars hidden (fullscreen / video) the first swipe is left to the system, which shows the
+     * bars; the second one reaches us and goes Home.
+     * What the swipe then does (the taskbar comes, the app follows the finger, Home, Recents, the neighbour app) is the taskbar's own gesture
+     * logic (TaskbarView); this object only hands it the touches.
+     */
     private fun handle(e: MotionEvent) {
         val c = ctxRef ?: return
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                started = false; anim = false
-                vt?.recycle(); vt = null
+                pilfered = false
+                val km = c.getSystemService(android.app.KeyguardManager::class.java)
                 cand = NavMode.gesture(c) && e.getToolType(0) != MotionEvent.TOOL_TYPE_MOUSE &&
-                    !RecentsActivity.isShown() && !RecentsAnim.active && overRegion(c, e.rawX, e.rawY)
-                if (cand) { x0 = e.rawX; y0 = e.rawY; vt = VelocityTracker.obtain().also { it.addMovement(e) } }
+                    !RecentsAnim.active && overRegion(c, e.rawX, e.rawY) &&
+                    !SysUi.has(SysUiState.NAV_BAR_HIDDEN) && !SysUi.has(SysUiState.NOTIFICATION_PANEL_EXPANDED) &&
+                    !(km?.isKeyguardLocked ?: false) && TaskbarCore.instance?.gestureBar() != null
+                if (cand) TaskbarCore.instance?.gestureBar()?.feed(e)
             }
             MotionEvent.ACTION_MOVE -> {
                 if (!cand) return
-                vt?.addMovement(e)
-                val dx = e.rawX - x0; val up = y0 - e.rawY
-                if (!started) {
-                    val slop = ViewConfiguration.get(c).scaledTouchSlop
-                    if (up > slop && up > Math.abs(dx) * 1.2f) {
-                        started = true
-                        val dm = c.resources.displayMetrics
-                        RecentsAnim.setThresholds(0f, 0f, Math.min(dm.widthPixels, dm.heightPixels) / 80f * 18f)
-                        anim = RecentsAnim.begin(c, false, TaskbarCore.instance?.focused)
-                        RecentsAnim.t("swipe-up: started, animation=$anim")
-                        if (anim) pilfer()
-                    } else if (Math.abs(dx) > slop * 3 && Math.abs(dx) > Math.abs(up)) {
-                        cand = false          // a sideways swipe on the bar: the taskbar's own scrolling
-                    }
-                }
-                if (started && anim) RecentsAnim.drag(dx, up)
+                val bar = TaskbarCore.instance?.gestureBar() ?: run { cand = false; return }
+                bar.feed(e)
+                // the bar decided this is a gesture: take the touch from the app (and from the system's own handling)
+                if (!pilfered && bar.gestureActive()) { pilfered = true; pilfer() }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                val t = vt; vt = null
-                if (!cand || !started) { t?.recycle(); cand = false; return }
-                t?.addMovement(e)
-                t?.computeCurrentVelocity(1000)
-                val vx = t?.xVelocity ?: 0f
-                val vyUp = -(t?.yVelocity ?: 0f)
-                t?.recycle()
-                val up = y0 - e.rawY
-                val dx = e.rawX - x0
-                val cancelled = e.actionMasked == MotionEvent.ACTION_CANCEL
-                cand = false; started = false
-                val dm = c.resources.displayMetrics
-                val dragLen = dm.heightPixels * 0.35f                    // the distance the stock launcher counts as "all the way"
-                val progress = up / dragLen
-                val fling = vyUp > 500f * dm.density                      // 0.5 dp/ms, the stock fling speed
-                if (!anim) {
-                    // the system animation did not start: do what the buttons would
-                    if (!cancelled && (fling || progress >= 0.3f)) TaskbarCore.instance?.global(GlobalAct.HOME)
-                    return
-                }
-                when {
-                    cancelled -> RecentsAnim.release(vx, false, true)
-                    Math.abs(dx) > 56 * dm.density && !fling -> RecentsAnim.release(vx, false, false)   // the neighbour app (sideways)
-                    fling -> RecentsAnim.goHome()                                                       // a flick up = Home
-                    progress >= 0.7f -> RecentsAnim.release(vx, true, false)                            // far enough and slow = Recents
-                    progress >= 0.15f -> RecentsAnim.release(vx, false, false)                          // not far: back to the app
-                    else -> RecentsAnim.release(vx, false, true)
-                }
+                if (!cand) return
+                cand = false
+                TaskbarCore.instance?.gestureBar()?.feed(e)
             }
         }
     }

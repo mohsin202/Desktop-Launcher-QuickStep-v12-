@@ -79,6 +79,8 @@ class TaskbarCore private constructor(base: Context) : ContextWrapper(base), Tas
     private val wm: WindowManager get() = (baseContext.getSystemService(Context.WINDOW_SERVICE) as WindowManager)
     private lateinit var uctx: Context
     private var bar: TaskbarView? = null
+    /** The bar that handles gestures (null while it is not showing). */
+    fun gestureBar(): TaskbarView? = if (barShown) bar else null
     /** 0 = bar along the bottom; 1 / 2 = vertical bar over a system navigation bar on the left / right edge. */
     private var barSide = 0
     private var barShown = true
@@ -1255,8 +1257,16 @@ class TaskbarView(private val ctx: Context, private val svc: TaskbarHost, privat
         return false
     }
 
+    private var feeding = false
+    /** The swipe-up input monitor (SwipeUp) hands the touches it sees in the navigation region to the bar's own gesture logic. */
+    fun feed(ev: android.view.MotionEvent): Boolean {
+        feeding = true
+        try { return onTouchEvent(ev) } finally { feeding = false }
+    }
+    fun gestureActive() = gActive || gFired || gAnim
+
     override fun onTouchEvent(ev: android.view.MotionEvent): Boolean {
-        if (!showNav || !NavMode.gesture(ctx) || SwipeUp.running) return super.onTouchEvent(ev)
+        if (!showNav || !NavMode.gesture(ctx) || (SwipeUp.running && !feeding)) return super.onTouchEvent(ev)
         when (ev.actionMasked) {
             android.view.MotionEvent.ACTION_DOWN -> {
                 gx = ev.rawX; gy = ev.rawY; gActive = false; gFired = false; gShown = false; gAnim = false; gSide = false
