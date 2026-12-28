@@ -22,12 +22,12 @@ android {
     // without uninstalling it first. Without this GitHub creates a new random debug key for every build.
     signingConfigs {
         getByName("debug") {
-            // The AOSP testkey: the key the ROM (and its original Trebuchet) is signed with, same as the Trebuchet build uses
-            // (android_build/target/product/security/testkey, public). Signed with it the app gets every "signature" permission.
-            // SHA-1 of the certificate: 61:ED:37:7E:85:D3:86:A8:DF:EE:6B:86:4B:D8:5B:0B:FA:A5:AF:81
-            storeFile = file("testkey.jks")
+            // The platform key of the ROM (a phh Android 12 GSI built with test-keys: SystemUI is signed with it, and so is framework-res).
+            // Signed with it the app gets every "signature" permission (INJECT_EVENTS, ACCESS_SURFACE_FLINGER, STATUS_BAR_SERVICE, ...).
+            // AOSP build/make/target/product/security/platform (public). SHA-1: 27:19:6E:38:6B:87:5E:76:AD:F7:00:E7:EA:84:E4:C6:EE:E3:3D:FA
+            storeFile = file("platform.jks")
             storePassword = "android"
-            keyAlias = "testkey"
+            keyAlias = "platform"
             keyPassword = "android"
         }
     }
@@ -35,7 +35,7 @@ android {
     buildTypes {
         release {
             isMinifyEnabled = false
-            // Signed with the AOSP testkey (see above).
+            // Signed with the platform key (see above).
             signingConfig = signingConfigs.getByName("debug")
         }
     }
