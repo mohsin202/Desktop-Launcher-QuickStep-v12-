@@ -601,6 +601,23 @@ class TaskbarCore private constructor(base: Context) : ContextWrapper(base), Tas
     private val revealHide = Runnable {
         if (edgeReveal && drawer == null) { edgeReveal = false; navWin = false; sync(false) }
     }
+    /** True while a swipe from the bottom edge has brought the bar up over a full-screen app (it goes again after a few seconds). */
+    fun revealedByTouch() = edgeReveal && barShown
+
+    /**
+     * Full-screen app (video, game): the first swipe up from the bottom edge shows the system bars (the system does that) and the taskbar
+     * (this); the second swipe then goes Home. The bar stays for 5 seconds, like the stock launcher's transient taskbar.
+     */
+    fun revealByTouch() {
+        handler.post {
+            if (bar == null || inRecents) return@post
+            edgeReveal = true; navWin = true
+            if (collapsedNow() && !expanded) expandBar(true)
+            setBarShown(true)
+            handler.removeCallbacks(revealHide); handler.postDelayed(revealHide, 5000)
+        }
+    }
+
     override fun revealHover(inside: Boolean) {
         if (!edgeReveal) return
         handler.removeCallbacks(revealHide)

@@ -2255,7 +2255,11 @@ class DesktopView(private val act: LauncherActivity) : FrameLayout(act) {
 
     fun widgetMenu(box: WidgetBox, x: Int, y: Int) {
         val m = PopupMenuX(context, this)
-        m.show(x, y, listOf(MenuItem("Remove") { removeWidget(box) }))
+        val items = ArrayList<MenuItem>()
+        // a widget that has a settings screen (the clock's style, a weather location, ...) can be edited, as in the stock launchers
+        if (box.wid > 0 && act.canEditWidget(box.wid)) items.add(MenuItem("Edit") { act.editWidget(box.wid) })
+        items.add(MenuItem("Remove") { removeWidget(box) })
+        m.show(x, y, items)
     }
 }
 

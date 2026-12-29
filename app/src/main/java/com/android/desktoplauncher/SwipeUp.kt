@@ -94,6 +94,7 @@ object SwipeUp {
     }
 
     private var pilfered = false
+    private var reveal = false
 
     /**
      * Like the stock launcher: the touch is only taken when SystemUI says gestures are allowed (the navigation bar is visible, the notification
@@ -110,11 +111,25 @@ object SwipeUp {
                 val km = c.getSystemService(android.app.KeyguardManager::class.java)
                 cand = NavMode.gesture(c) && e.getToolType(0) != MotionEvent.TOOL_TYPE_MOUSE &&
                     !RecentsAnim.active && overRegion(c, e.rawX, e.rawY) &&
-                    !SysUi.has(SysUiState.NAV_BAR_HIDDEN) && !SysUi.has(SysUiState.NOTIFICATION_PANEL_EXPANDED) &&
+                    (!SysUi.has(SysUiState.NAV_BAR_HIDDEN) || TaskbarCore.instance?.revealedByTouch() == true) &&
+                    !SysUi.has(SysUiState.NOTIFICATION_PANEL_EXPANDED) &&
                     !(km?.isKeyguardLocked ?: false) && TaskbarCore.instance?.gestureBar() != null
+                // full-screen app, bars hidden: a swipe up from the bottom edge brings the taskbar (the system brings its own bars)
+                reveal = !cand && NavMode.gesture(c) && e.getToolType(0) != MotionEvent.TOOL_TYPE_MOUSE &&
+                    SysUi.has(SysUiState.NAV_BAR_HIDDEN) && !(km?.isKeyguardLocked ?: false) &&
+                    e.rawY >= c.resources.displayMetrics.heightPixels - 40 * c.resources.displayMetrics.density
+                if (reveal) { x0 = e.rawX; y0 = e.rawY }
                 if (cand) TaskbarCore.instance?.gestureBar()?.feed(e)
             }
             MotionEvent.ACTION_MOVE -> {
+                if (reveal) {
+                    val up = y0 - e.rawY
+                    if (up > ViewConfiguration.get(c).scaledTouchSlop * 1.5f && up > Math.abs(e.rawX - x0)) {
+                        reveal = false
+                        TaskbarCore.instance?.revealByTouch()
+                    }
+                    return
+                }
                 if (!cand) return
                 val bar = TaskbarCore.instance?.gestureBar() ?: run { cand = false; return }
                 bar.feed(e)
@@ -122,6 +137,7 @@ object SwipeUp {
                 if (!pilfered && bar.gestureActive()) { pilfered = true; pilfer() }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                reveal = false
                 if (!cand) return
                 cand = false
                 TaskbarCore.instance?.gestureBar()?.feed(e)

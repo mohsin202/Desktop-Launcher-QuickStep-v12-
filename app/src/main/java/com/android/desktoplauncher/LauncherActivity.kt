@@ -36,6 +36,7 @@ class LauncherActivity : com.android.quickstep.RecentsHost() {
         const val ACTION_CATEGORIES = "com.android.launcher3.CATEGORIES"
         private const val REQ_BIND = 11
         private const val REQ_CONFIG = 12
+        private const val REQ_RECONFIG = 13
         private const val HOST_ID = 1024
         private var live: java.lang.ref.WeakReference<LauncherActivity>? = null
         /** The taskbar's drawer is its own window: it asks the launcher screen behind it to blur. */
@@ -360,6 +361,15 @@ class LauncherActivity : com.android.quickstep.RecentsHost() {
                 .putExtra(AppWidgetManager.EXTRA_APPWIDGET_PROVIDER, info.provider)
             try { startActivityForResult(i, REQ_BIND) } catch (_: Exception) { host.deleteAppWidgetId(id); toast("Cannot bind widget") }
         }
+    }
+
+    /** True when the widget has its own settings screen. */
+    fun canEditWidget(id: Int): Boolean = try { awm.getAppWidgetInfo(id)?.configure != null } catch (_: Throwable) { false }
+
+    /** Opens the widget's own settings screen again (the widget updates itself when it is saved). */
+    fun editWidget(id: Int) {
+        try { host.startAppWidgetConfigureActivityForResult(this, id, 0, REQ_RECONFIG, null) }
+        catch (_: Throwable) { toast("This widget cannot be edited") }
     }
 
     private fun configureOrFinish(id: Int, info: AppWidgetProviderInfo) {
