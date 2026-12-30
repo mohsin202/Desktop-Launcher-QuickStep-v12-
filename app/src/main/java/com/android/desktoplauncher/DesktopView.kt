@@ -1199,8 +1199,19 @@ class DesktopView(private val act: LauncherActivity) : FrameLayout(act) {
     }
 
     /** True if the widget may occupy this rectangle of grid cells (inside the grid, not on another widget). */
-    fun canPlace(box: WidgetBox, col: Int, row: Int, sx: Int, sy: Int): Boolean =
-        col >= 0 && row >= 0 && sx >= 1 && sy >= 1 && col + sx <= gCols && row + sy <= gRows && !overlaps(box, col, row, sx, sy, widgets)
+    fun canPlace(box: WidgetBox, col: Int, row: Int, sx: Int, sy: Int, avoidIcons: Boolean = false): Boolean =
+        col >= 0 && row >= 0 && sx >= 1 && sy >= 1 && col + sx <= gCols && row + sy <= gRows && !overlaps(box, col, row, sx, sy, widgets) &&
+            !(avoidIcons && iconInRect(col, row, sx, sy))
+
+    /** True when an icon / folder of the screen sits in this rectangle of cells (a widget being resized must not climb onto it). */
+    private fun iconInRect(col: Int, row: Int, sx: Int, sy: Int): Boolean {
+        for ((e, _) in items) {
+            val c = cells[e.key] ?: continue
+            val sp = spanOf(e)
+            if (col < c[0] + sp[0] && col + sx > c[0] && row < c[1] + sp[1] && row + sy > c[1]) return true
+        }
+        return false
+    }
 
     private fun findFree(box: WidgetBox, placed: Collection<WidgetBox>, sx0: Int, sy0: Int): IntArray? {
         var sx = sx0.coerceIn(1, gCols); var sy = sy0.coerceIn(1, gRows)
@@ -2361,6 +2372,20 @@ class WidgetBox(
         setWillNotDraw(false)
     }
 
+    /** Rubber band: the frame stretches by a third of the blocked distance (at most 28 dp) and is let go on release. */
+    private fun rubber(ox: Float, right: Boolean, oy: Float, bottom: Boolean) {
+        if (ox <= 0f && oy <= 0f) { if (scaleX != 1f || scaleY != 1f) springBack(); return }
+        animate().cancel()
+        val mx = context.dp(28).toFloat()
+        pivotX = if (right) 0f else width.toFloat(); pivotY = if (bottom) 0f else height.toFloat()
+        scaleX = 1f + Math.min(ox * 0.33f, mx) / Math.max(1, width)
+        scaleY = 1f + Math.min(oy * 0.33f, mx) / Math.max(1, height)
+    }
+    private fun springBack() {
+        if (scaleX == 1f && scaleY == 1f) return
+        animate().scaleX(1f).scaleY(1f).setDuration(280).setInterpolator(android.view.animation.OvershootInterpolator(2.5f)).start()
+    }
+
     private fun rememberStart() { startCol = col; startRow = row; startSx = sx; startSy = sy }
 
     fun endEdit() { if (resizeMode) { resizeMode = false; invalidate() } }
@@ -2463,13 +2488,24 @@ class WidgetBox(
                     nc = Math.round(startCol + dx / cw).coerceIn(0, maxOf(0, owner.gridCols() - sx))
                     nr = Math.round(startRow + dy / ch).coerceIn(0, maxOf(0, owner.gridRows() - sy))
                 }
-                if ((nc != col || nr != row || nsx != sx || nsy != sy) && owner.canPlace(this, nc, nr, nsx, nsy)) {
+                if (resizing) {
+                    // each side on its own: if the way is blocked (another widget, an icon, the screen edge) that side stays and the frame
+                    // only stretches a little under the finger, then springs back like a rubber band
+                    if (nc != col || nsx != sx) if (owner.canPlace(this, nc, row, nsx, sy, true)) { col = nc; sx = nsx; owner.requestLayout(); invalidate() }
+                    if (nr != row || nsy != sy) if (owner.canPlace(this, col, nr, sx, nsy, true)) { row = nr; sy = nsy; owner.requestLayout(); invalidate() }
+                    val right = resizeCorner == 1 || resizeCorner == 3
+                    val bottom = resizeCorner == 2 || resizeCorner == 3
+                    val wantW = if (right) startSx * cw + dx else startSx * cw - dx
+                    val wantH = if (bottom) startSy * ch + dy else startSy * ch - dy
+                    rubber(if (Math.round(wantW / cw) > sx) wantW - sx * cw else 0f, right, if (Math.round(wantH / ch) > sy) wantH - sy * ch else 0f, bottom)
+                } else if ((nc != col || nr != row) && owner.canPlace(this, nc, nr, nsx, nsy)) {
                     col = nc; row = nr; sx = nsx; sy = nsy
                     owner.requestLayout(); invalidate()
                 }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 moving = false
+                springBack()
                 if (moved) { owner.saveWidgets(); pushSize() }
                 justActivatedResize = false
                 resizing = false

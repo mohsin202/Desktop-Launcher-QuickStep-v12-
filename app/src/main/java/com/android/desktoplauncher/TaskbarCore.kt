@@ -612,7 +612,7 @@ class TaskbarCore private constructor(base: Context) : ContextWrapper(base), Tas
         handler.post {
             if (bar == null || inRecents) return@post
             edgeReveal = true; navWin = true
-            if (collapsedNow() && !expanded) expandBar(true)
+            // with auto-hide only the thin line comes (long press on it brings the taskbar); without auto-hide the bar itself
             setBarShown(true)
             handler.removeCallbacks(revealHide); handler.postDelayed(revealHide, 5000)
         }
@@ -1221,7 +1221,7 @@ class TaskbarView(private val ctx: Context, private val svc: TaskbarHost, privat
         val ac = across(ev.rawX, ev.rawY)
         val v = Math.max(inwardSpeed(), sampleSpeed())
         // the taskbar comes with a mostly upward drag, never while the finger slides along the handle
-        if (!gShown && !gSide && d >= navPx() && d > Math.abs(ac) && v < fastPx()) { gShown = true; svc.expandBar() }
+        if (!collapsed && !gShown && !gSide && d >= navPx() && d > Math.abs(ac) && v < fastPx()) { gShown = true; svc.expandBar() }
         // the system animation starts as soon as the touch slop is passed (like the stock launcher): it needs a moment to hand over the app's surface, so
         // starting it later (at the app threshold) made the app jump instead of following the finger
         if (!gTried && (d >= gSlop || Math.abs(ac) >= gSlop)) startAnim()
@@ -1264,15 +1264,31 @@ class TaskbarView(private val ctx: Context, private val svc: TaskbarHost, privat
                 gOpen = !collapsed; pauseReset()
                 gMouse = ev.getToolType(0) == android.view.MotionEvent.TOOL_TYPE_MOUSE
                 gVt?.recycle(); gVt = android.view.VelocityTracker.obtain().also { it.addMovement(ev) }
+                longArm()
             }
             android.view.MotionEvent.ACTION_MOVE -> {
                 gVt?.addMovement(ev); sample(ev)
-                if (!gActive && classify(ev)) return true
+                if (!gActive && !gLong && classify(ev)) { longDisarm(); return true }
             }
-            android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> { gVt?.recycle(); gVt = null }
+            android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> { longDisarm(); gVt?.recycle(); gVt = null }
         }
         return false
     }
+
+    // long press on the line (auto-hide): the taskbar comes for 5 seconds; a swipe up is Home / Recents, sideways the other app
+    private var gLong = false
+    private val longRun = Runnable {
+        if (collapsed && !gActive && !gAnim && !gFired) {
+            gLong = true
+            performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+            svc.expandBar()
+        }
+    }
+    private fun longArm() {
+        gLong = false; removeCallbacks(longRun)
+        if (collapsed && !gMouse) postDelayed(longRun, android.view.ViewConfiguration.getLongPressTimeout().toLong())
+    }
+    private fun longDisarm() { removeCallbacks(longRun) }
 
     private var feeding = false
     /** The swipe-up input monitor (SwipeUp) hands the touches it sees in the navigation region to the bar's own gesture logic. */
@@ -1292,17 +1308,19 @@ class TaskbarView(private val ctx: Context, private val svc: TaskbarHost, privat
                 gMouse = ev.getToolType(0) == android.view.MotionEvent.TOOL_TYPE_MOUSE
                 if (collapsed) widen(true)
                 gVt?.recycle(); gVt = android.view.VelocityTracker.obtain().also { it.addMovement(ev) }
+                longArm()
                 return true
             }
             android.view.MotionEvent.ACTION_MOVE -> {
                 gVt?.addMovement(ev); sample(ev)
-                if (!gActive) classify(ev)
+                if (!gActive && !gLong && classify(ev)) longDisarm()
                 if (gActive) dragStep(ev)
                 return true
             }
         }
         if (ev.actionMasked == android.view.MotionEvent.ACTION_UP || ev.actionMasked == android.view.MotionEvent.ACTION_CANCEL) {
             val was = gActive
+            longDisarm(); gLong = false
             val up = ev.actionMasked == android.view.MotionEvent.ACTION_UP
             gActive = false
             val ac = across(ev.rawX, ev.rawY)
@@ -1351,7 +1369,6 @@ class TaskbarView(private val ctx: Context, private val svc: TaskbarHost, privat
                     // slow but far enough = Home
                     minSwipe -> svc.global(GlobalAct.HOME)
                     // a short drag: the taskbar (already up if the drag showed it)
-                    collapsed && dist >= ctx.dp(8) && !shown -> svc.expandBar()
                     // taskbar already showing: a drag on it works like a flick
                     !collapsed && !shown && dist >= navPx() -> svc.global(GlobalAct.HOME)
                 }
